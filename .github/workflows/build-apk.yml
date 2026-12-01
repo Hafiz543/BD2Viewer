@@ -1,4 +1,4 @@
-name: Build debug APK
+name: Build release APK
 
 on:
   push:
@@ -62,15 +62,16 @@ jobs:
       - name: Test
         run: flutter test
 
-      - name: Build debug APK
-        # --split-per-abi: satu APK per arsitektur CPU (arm64, arm 32-bit,
-        # x86_64). Isi/fitur tiap APK sama persis, cuma library native
-        # arsitektur lain yang tidak ikut — jadi tiap file jauh lebih kecil.
-        run: flutter build apk --debug --split-per-abi
+      - name: Build release APK
+        # Release: lebih kecil dan lebih cepat dari debug (tanpa info debug,
+        # Dart di-compile AOT). Hanya arm64 (HP Android modern, termasuk
+        # HP Fiz) — satu file saja. Fitur sama persis. Signing masih pakai
+        # kunci debug bawaan template Flutter, jadi bisa langsung di-install.
+        run: flutter build apk --release --target-platform android-arm64
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: bd2-viewer-debug-apk
-          path: build/app/outputs/flutter-apk/app-*-debug.apk
+          name: bd2-viewer-release-apk
+          path: build/app/outputs/flutter-apk/*.apk
           
