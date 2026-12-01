@@ -105,10 +105,69 @@
   // fitScale/fitX/fitY = posisi "fit ke layar" dari fit(). Zoom/pan
   // diterapkan sebagai pengali/offset di atasnya, langsung pada objek
   // Spine — Pixi me-render ulang tiap frame, jadi tetap tajam.
-  var ZOOM_MIN = 0.5, ZOOM_MAX = 120;
+  var ZOOM_MIN = 0.5, ZOOM_MAX = 1000;
   var fitScale = 1, fitX = 0, fitY = 0;
   var camScale = 1, camX = 0, camY = 0;
   var viewport = document.getElementById('viewport');
+
+  // ---- Animasi dating (Fated Guest): animasi "mix" ----
+  // Sama seperti halaman player: mixN_* dilapis di atas idleN
+  // (track 0 loop + track 1 mix), bukan dimainkan sendiri di track 0.
+  function getMixIndex(name) {
+    var m = /^mix(\d+)/i.exec(name || '');
+    if (!m) return null;
+    var n = Number(m[1]);
+    return isFinite(n) ? n : null;
+  }
+  function hasDatingTracks() {
+    if (!spineObj) return false;
+    var names = {};
+    var list = spineObj.skeleton.data.animations || [];
+    for (var i = 0; i < list.length; i++) names[list[i].name] = true;
+    for (var j = 0; j < list.length; j++) {
+      var idx = getMixIndex(list[j].name);
+      if (idx !== null && names['idle' + idx]) return true;
+    }
+    return false;
+  }
+  function isTwoTrackAnimation(name) {
+    return hasDatingTracks() && getMixIndex(name) !== null;
+  }
+  function activeTrackIndex() {
+    return isTwoTrackAnimation(currentAnimation) ? 1 : 0;
+  }
+  function isBackgroundSlot(name) {
+    var n = (name || '').toLowerCase();
+    return n.indexOf('bg') === 0 || n.indexOf('bk') === 0 ||
+      n.indexOf(' bg') !== -1 || n.indexOf('_bg') !== -1 || n.indexOf('background') !== -1;
+  }
+  // Kotak skeleton (tanpa slot background) dari pose saat ini. File dating
+  // punya background + refleksi di luar layar yang bikin getBounds membengkak.
+  function skeletonTrimmedBounds() {
+    if (!spineObj) return null;
+    var skel = spineObj.skeleton;
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, found = false;
+    var order = skel.drawOrder || skel.slots;
+    for (var i = 0; i < order.length; i++) {
+      var slot = order[i];
+      if (isBackgroundSlot(slot.data.name)) continue;
+      var att = slot.getAttachment();
+      if (!att || typeof att.computeWorldVertices !== 'function') continue;
+      var vc = att.worldVerticesLength || 0;
+      if (!vc) continue;
+      var verts = new Float32Array(vc);
+      try { att.computeWorldVertices(slot, 0, vc, verts, 0, 2); } catch (e) { continue; }
+      for (var j = 0; j < verts.length; j += 2) {
+        var x = verts[j], y = verts[j + 1];
+        if (!isFinite(x) || !isFinite(y)) continue;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        found = true;
+      }
+    }
+    if (!found) return null;
+    return { x: minX - 50, y: minY - 50, width: (maxX - minX) + 100, height: (maxY - minY) + 100 };
+  }
 
   function applyCam() {
     if (!spineObj) return;
@@ -238,7 +297,7 @@
   function currentTrack() {
     if (!spineObj || !spineObj.state) return null;
     try {
-      var entry = spineObj.state.getCurrent(0);
+      var entry = spineObj.state.getCurrent(activeTrackIndex()) || spineObj.state.getCurrent(0);
       if (!entry || !entry.animation) return null;
       return { duration: entry.animation.duration, time: entry.trackTime };
     } catch (e) {
@@ -248,7 +307,7 @@
   function seekTo(t) {
     if (!spineObj || !spineObj.state || !spineObj.skeleton) return;
     try {
-      var entry = spineObj.state.getCurrent(0);
+      var entry = spineObj.state.getCurrent(activeTrackIndex()) || spineObj.state.getCurrent(0);
       if (!entry || !entry.animation || entry.animation.duration <= 0) return;
       t = Math.max(0, Math.min(entry.animation.duration, t));
       entry.trackTime = t;
@@ -305,17 +364,19 @@
 
   function fit() {
     if (!app || !spineObj) return;
-    var bounds = spineObj.getBounds();
+    // Pakai kotak skeleton tanpa background (file dating: getBounds biasa
+    // membengkak karena bg/refleksi di luar layar).
+    var bounds = skeletonTrimmedBounds();
+    if (!bounds || bounds.width <= 0 || bounds.height <= 0) bounds = spineObj.getBounds();
     if (!bounds || bounds.width <= 0 || bounds.height <= 0) return;
     var scale = Math.min(
       (app.screen.width * 0.85) / bounds.width,
       (app.screen.height * 0.85) / bounds.height
     );
     spineObj.scale.set(scale);
-    // getBounds berubah setelah scale; hitung ulang posisi dari bounds baru.
-    var b2 = spineObj.getBounds();
-    spineObj.x += (app.screen.width / 2) - (b2.x + b2.width / 2);
-    spineObj.y += (app.screen.height - 16) - (b2.y + b2.height);
+    // Posisikan dari kotak skeleton: tengah di tengah layar, bawah 16px dari bawah.
+    spineObj.x = (app.screen.width / 2) - (bounds.x + bounds.width / 2) * scale;
+    spineObj.y = (app.screen.height - 16) - (bounds.y + bounds.height) * scale;
     // Simpan posisi fit sebagai dasar kamera (zoom/pan di atasnya).
     fitScale = scale;
     fitX = spineObj.x;
@@ -327,7 +388,31 @@
     if (!spineObj || !name) return;
     var useLoop = (typeof shouldLoop === 'boolean') ? shouldLoop : loop;
     try {
-      spineObj.state.setAnimation(0, name, useLoop);
+      var idleName = 'idle' + getMixIndex(name);
+      var twoTrack = isTwoTrackAnimation(name) && !!spineObj.skeleton.data.findAnimation(idleName);
+      if (twoTrack) {
+        // Animasi mix (Fated Guest): idleN di track 0 (loop) + mix di track 1.
+        spineObj.state.clearTrack(0);
+        spineObj.state.clearTrack(1);
+        spineObj.skeleton.setToSetupPose();
+        var idleEntry = spineObj.state.setAnimation(0, idleName, true);
+        var mixEntry = spineObj.state.setAnimation(1, name, useLoop);
+        if (idleEntry) idleEntry.trackEnd = Number.MAX_VALUE;
+        [idleEntry, mixEntry].forEach(function (e) {
+          if (e) { e.mixDuration = 0; e.mixTime = 0; }
+        });
+      } else {
+        if (hasDatingTracks()) {
+          spineObj.state.clearTrack(0);
+          spineObj.state.clearTrack(1);
+          spineObj.skeleton.setToSetupPose();
+        } else {
+          spineObj.state.clearTrack(1);
+        }
+        spineObj.state.setAnimation(0, name, useLoop);
+        var entry0 = spineObj.state.getCurrent(0);
+        if (entry0) { entry0.mixDuration = 0; entry0.mixTime = 0; }
+      }
       spineObj.state.timeScale = paused ? 0 : speed;
       currentAnimation = name;
     } catch (e) {
