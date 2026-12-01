@@ -4,9 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../models/mod_entry.dart';
 import '../models/online_character.dart';
 import '../services/online_cache.dart';
 import '../services/online_catalog.dart';
+import '../services/variant_switch.dart';
 import 'preview_screen.dart';
 
 /// Tab Online: daftar karakter BrownDust 2 dari repo
@@ -170,21 +172,116 @@ class _OnlineScreenState extends State<OnlineScreen> {
     final cached = await _cache!.cached(character, variant);
     if (cached != null && !force) {
       if (!mounted) return;
-      await Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => PreviewScreen(mod: cached.modEntry),
-        ),
-      );
+      await _pushPreview(character, cached.modEntry, variant);
       await _refreshCachedKeys();
       return;
     }
 
     // Belum tersimpan: download dulu dengan dialog progress.
     if (!mounted) return;
-    // Download dijalankan sebagai Future terpisah; dialog hanya
-    // menampilkan progress lewat ValueNotifier. Kalau user menekan
-    // Batal, dialog ditutup dan download dibiarkan selesai di latar
-    // (cache tetap tersimpan, jadi tap berikutnya langsung buka preview).
+    final result = await _downloadVariant(character, variant, context,
+        force: force);
+    if (result.userCancelled) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Download tetap berjalan di latar dan akan tersimpan.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    if (result.done == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Download gagal. Periksa koneksi internet, lalu coba lagi.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    await _refreshCachedKeys();
+    if (!mounted) return;
+    await _pushPreview(character, result.done!.modEntry, variant);
+    await _refreshCachedKeys();
+  }
+
+  /// Buka preview dengan semua varian karakter, supaya user bisa pindah
+  /// varian dari dalam preview tanpa keluar dulu.
+  Future<void> _pushPreview(
+    OnlineCharacter character,
+    ModEntry mod,
+    OnlineVariant activeVariant,
+  ) async {
+    if (_cache == null) return;
+    final entries = <String, ModEntry?>{};
+    for (final v in character.variants) {
+      final cached = await _cache!.cached(character, v);
+      entries[v.label] = cached?.modEntry;
+    }
+    entries[activeVariant.label] = mod;
+    final variants = character.variants
+        .map((v) => PreviewVariant(label: v.label, entry: entries[v.label]))
+        .toList();
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => PreviewScreen(
+          mod: mod,
+          variants: variants,
+          activeVariantLabel: activeVariant.label,
+          onVariantSelected: (ctx, label) =>
+              _resolveVariant(character, ctx, label),
+        ),
+      ),
+    );
+  }
+
+  /// Resolver varian untuk PreviewScreen: cek cache dulu, kalau belum
+  /// ada download dengan dialog progress (dialog ditampilkan memakai
+  /// [dialogContext] dari preview, supaya muncul di atas preview).
+  Future<ModEntry?> _resolveVariant(
+    OnlineCharacter character,
+    BuildContext dialogContext,
+    String label,
+  ) async {
+    if (_cache == null) return null;
+    final variant = character.variants.firstWhere(
+      (v) => v.label == label,
+      orElse: () => character.variants.first,
+    );
+    final cached = await _cache!.cached(character, variant);
+    if (cached != null) return cached.modEntry;
+    // dialogContext milik PreviewScreen (bukan State ini), jadi tidak
+    // bisa dijaga dengan `mounted` di sini; PreviewScreen masih hidup
+    // selama user memilih varian di dalamnya.
+    // ignore: use_build_context_synchronously
+    final result = await _downloadVariant(character, variant, dialogContext);
+    if (result.done != null) {
+      await _refreshCachedKeys();
+      return result.done!.modEntry;
+    }
+    return null;
+  }
+
+  /// Download satu varian dengan dialog progress. [dialogContext]
+  /// adalah context tempat dialog ditampilkan.
+  ///
+  /// Download dijalankan sebagai Future terpisah; dialog hanya
+  /// menampilkan progress lewat ValueNotifier. Kalau user menekan
+  /// Batal, dialog ditutup dan download dibiarkan selesai di latar
+  /// (cache tetap tersimpan, jadi tap berikutnya langsung buka preview).
+  Future<({CachedSet? done, bool userCancelled})> _downloadVariant(
+    OnlineCharacter character,
+    OnlineVariant variant,
+    BuildContext dialogContext, {
+    bool force = false,
+  }) async {
     final progress = ValueNotifier<({int received, int? total})>(
       (received: 0, total: null),
     );
@@ -192,7 +289,7 @@ class _OnlineScreenState extends State<OnlineScreen> {
     var userCancelled = false;
     // Navigator diambil di sini (sebelum async gap berikutnya) supaya
     // tidak dipakai lewat BuildContext setelah await.
-    final rootNavigator = Navigator.of(context, rootNavigator: true);
+    final rootNavigator = Navigator.of(dialogContext, rootNavigator: true);
     final downloadFuture = _cache!.download(
       character,
       variant,
@@ -200,19 +297,19 @@ class _OnlineScreenState extends State<OnlineScreen> {
       onProgress: (r, t) => progress.value = (received: r, total: t),
     );
     downloadFuture.then((done) {
-      if (dialogOpen && mounted) {
+      if (dialogOpen) {
         dialogOpen = false;
         rootNavigator.pop(done);
       }
     }).catchError((Object e) {
-      if (dialogOpen && mounted) {
+      if (dialogOpen) {
         dialogOpen = false;
         rootNavigator.pop(null);
       }
       return null;
     });
     final done = await showDialog<CachedSet?>(
-      context: context,
+      context: dialogContext,
       barrierDismissible: false,
       builder: (context) => PopScope(
         canPop: false,
@@ -260,38 +357,7 @@ class _OnlineScreenState extends State<OnlineScreen> {
         ),
       ),
     );
-    if (userCancelled) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Download tetap berjalan di latar dan akan tersimpan.',
-            ),
-          ),
-        );
-      }
-      return;
-    }
-    if (done == null) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Download gagal. Periksa koneksi internet, lalu coba lagi.',
-            ),
-          ),
-        );
-      }
-      return;
-    }
-    await _refreshCachedKeys();
-    if (!mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => PreviewScreen(mod: done.modEntry),
-      ),
-    );
-    await _refreshCachedKeys();
+    return (done: done, userCancelled: userCancelled);
   }
 
   Future<void> _confirmDeleteAll() async {

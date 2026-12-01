@@ -107,4 +107,107 @@ void main() {
       ..writeAsStringSync('hello');
     expect(await ModScanner.fromSingleSkeleton(file.path), isNull);
   });
+
+  test('atlas beda basename tetap terdeteksi sebagai mod Lengkap', () async {
+    final dir = _makeModDir(temp, 'Diana', 'x');
+    _write(File(p.join(dir.path, 'diana_main.skel')), 'skel');
+    _write(File(p.join(dir.path, 'diana_other.atlas')), 'atlas');
+    _write(File(p.join(dir.path, 'diana_main.png')), 'png');
+
+    final mods = await ModScanner.scan(temp.path);
+
+    expect(mods, hasLength(1));
+    expect(mods.first.isComplete, isTrue);
+    expect(mods.first.atlasPath, endsWith('diana_other.atlas'));
+  });
+
+  test('PNG yang dirujuk atlas di subfolder tetap ketemu', () async {
+    final dir = _makeModDir(temp, 'Eclipse', 'x');
+    final sub = Directory(p.join(dir.path, 'textures'))..createSync();
+    _write(File(p.join(dir.path, 'eclipse.skel')), 'skel');
+    _write(
+      File(p.join(dir.path, 'eclipse.atlas')),
+      'tex.png\nsize:512,512\nfilter:Linear,Linear\nregion\n',
+    );
+    _write(File(p.join(sub.path, 'tex.png')), 'png');
+
+    final mods = await ModScanner.scan(temp.path);
+
+    expect(mods, hasLength(1));
+    expect(mods.first.isComplete, isTrue);
+    expect(mods.first.pngPath, contains('textures'));
+  });
+
+  test('ekstensi huruf besar .SKEL tetap terdeteksi', () async {
+    final dir = _makeModDir(temp, 'Caps', 'x');
+    _write(File(p.join(dir.path, 'CHAR001.SKEL')), 'skel');
+    _write(File(p.join(dir.path, 'CHAR001.atlas')), 'atlas');
+    _write(File(p.join(dir.path, 'CHAR001.png')), 'png');
+
+    final mods = await ModScanner.scan(temp.path);
+
+    expect(mods, hasLength(1));
+    expect(mods.first.isComplete, isTrue);
+  });
+
+  test('beberapa skeleton dalam satu folder masing-masing 1 mod',
+      () async {
+    final dir = _makeModDir(temp, 'Bundle', 'x');
+    for (final base in ['a_one', 'a_two']) {
+      _write(File(p.join(dir.path, '$base.skel')), 'skel');
+      _write(File(p.join(dir.path, '$base.atlas')), 'atlas');
+      _write(File(p.join(dir.path, '$base.png')), 'png');
+    }
+
+    final mods = await ModScanner.scan(temp.path);
+
+    expect(mods, hasLength(2));
+    expect(mods.map((m) => m.name).toSet(), {'a_one', 'a_two'});
+  });
+
+  test('scanDetailed: folder kosong memberi diagnosa, bukan diam-diam []',
+      () async {
+    final result = await ModScanner.scanDetailed(temp.path);
+
+    expect(result.mods, isEmpty);
+    expect(result.rootExists, isTrue);
+    expect(result.listable, isTrue);
+    expect(result.filesSeen, 0);
+    expect(result.error, isNull);
+  });
+
+  test('scanDetailed: folder tidak ada dilaporkan rootExists false',
+      () async {
+    final result =
+        await ModScanner.scanDetailed(p.join(temp.path, 'tidak-ada'));
+
+    expect(result.mods, isEmpty);
+    expect(result.rootExists, isFalse);
+    expect(result.listable, isFalse);
+  });
+
+  test('scanDetailed menghitung file yang terlihat', () async {
+    final dir = _makeModDir(temp, 'Satu', 'x');
+    _write(File(p.join(dir.path, 'a.skel')), 'skel');
+    _write(File(p.join(dir.path, 'b.txt')), 'bukan mod');
+
+    final result = await ModScanner.scanDetailed(temp.path);
+
+    expect(result.mods, hasLength(1));
+    expect(result.filesSeen, 2);
+  });
+
+  test('Buka 1 File: atlas beda basename tetap ketemu', () async {
+    final dir = _makeModDir(temp, 'Solo2', 'x');
+    final skel = File(p.join(dir.path, 'hero.skel'))
+      ..writeAsStringSync('skel');
+    _write(File(p.join(dir.path, 'hero_atlas.atlas')), 'atlas');
+    _write(File(p.join(dir.path, 'hero.png')), 'png');
+
+    final mod = await ModScanner.fromSingleSkeleton(skel.path);
+
+    expect(mod, isNotNull);
+    expect(mod!.isComplete, isTrue);
+    expect(mod.atlasPath, endsWith('hero_atlas.atlas'));
+  });
 }

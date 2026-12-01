@@ -81,6 +81,33 @@ void main() {
     expect(uri.queryParameters['ver'], '4.1');
   });
 
+  test('previewUri meneruskan nama atlas yang berbeda dari skeleton', () {
+    final uri = server.previewUri(
+      'hero.skel',
+      atlasFileName: 'hero_atlas.atlas',
+    );
+    expect(uri.queryParameters['skel'], 'hero.skel');
+    expect(uri.queryParameters['atlas'], 'hero_atlas.atlas');
+  });
+
+  test('previewPlayerUri meneruskan nama atlas yang berbeda', () {
+    final uri = server.previewPlayerUri(
+      'char000101.skel',
+      '4.1.11',
+      atlasFileName: 'other.atlas',
+    );
+    expect(uri.queryParameters['atlas'], 'other.atlas');
+    expect(uri.queryParameters['ver'], '4.1');
+  });
+
+  test('PNG yang dirujuk atlas dari subfolder tetap dilayani', () async {
+    final sub = Directory(p.join(temp.path, 'tex'))..createSync();
+    File(p.join(sub.path, 'tex.png')).writeAsStringSync('png-bytes');
+    final (status, body) = await _get(server.port, '/tex.png');
+    expect(status, HttpStatus.ok);
+    expect(body, 'png-bytes');
+  });
+
   test('server menyajikan preview_player.html (asset loader di-inject)',
       () async {
     String? requestedAsset;

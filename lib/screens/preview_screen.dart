@@ -9,6 +9,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../models/mod_entry.dart';
 import '../services/preview_server.dart';
 import '../services/spine_version.dart';
+import '../services/variant_switch.dart';
 
 /// Layar preview Spine fullscreen.
 ///
@@ -16,11 +17,37 @@ import '../services/spine_version.dart';
 /// PixiJS + Spine 4.2 (preview.html) untuk 4.2, spine-player
 /// (preview_player.html) untuk 4.1. Flutter menjalankan server HTTP
 /// lokal yang menyajikan file mod, dan mengendalikan animasi lewat
-/// JavaScript. Tap pada karakter di WebView menjalankan animasi sentuh.
+/// JavaScript.
+///
+/// Varian (online): kalau [variants] berisi lebih dari 1 varian,
+/// pemilih varian tampil di atas kontrol dan user bisa pindah varian
+/// langsung dari dalam preview — server lama di-stop, server baru
+/// di-start untuk folder varian baru, WebView di-reload. Varian yang
+/// belum ter-download diambil lewat [onVariantSelected] (mis. download
+/// + dialog progress di online_screen). Mod lokal tidak punya varian.
 class PreviewScreen extends StatefulWidget {
-  const PreviewScreen({super.key, required this.mod});
+  const PreviewScreen({
+    super.key,
+    required this.mod,
+    this.variants,
+    this.activeVariantLabel,
+    this.onVariantSelected,
+  });
 
   final ModEntry mod;
+
+  /// Daftar varian (label + ModEntry kalau sudah tersimpan). Null /
+  /// 1 varian = tidak ada pemilih varian (mod lokal).
+  final List<PreviewVariant>? variants;
+
+  /// Label varian yang aktif saat preview dibuka.
+  final String? activeVariantLabel;
+
+  /// Dipanggil saat user memilih varian yang entry-nya belum tersedia.
+  /// Menerima BuildContext preview (untuk dialog progress) + label,
+  /// mengembalikan ModEntry varian itu atau null kalau batal/gagal.
+  final Future<ModEntry?> Function(BuildContext context, String label)?
+      onVariantSelected;
 
   @override
   State<PreviewScreen> createState() => _PreviewScreenState();
@@ -30,6 +57,10 @@ class _PreviewScreenState extends State<PreviewScreen> {
   late final WebViewController _controller;
   PreviewServer? _server;
   bool _serverReady = false;
+
+  late ModEntry _currentMod;
+  VariantSwitchController? _variantController;
+  bool _switchingVariant = false;
 
   List<String> _animations = [];
   List<String> _skins = [];
@@ -44,6 +75,14 @@ class _PreviewScreenState extends State<PreviewScreen> {
   @override
   void initState() {
     super.initState();
+    _currentMod = widget.mod;
+    if (widget.variants != null && widget.variants!.length > 1) {
+      _variantController = VariantSwitchController(
+        variants: widget.variants!,
+        activeLabel: widget.activeVariantLabel ??
+            widget.variants!.first.label,
+      );
+    }
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(Colors.transparent)
@@ -51,7 +90,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
         'SpineBridge',
         onMessageReceived: _onBridgeMessage,
       );
-    _startServer();
+    _startServer(_currentMod);
   }
 
   @override
@@ -60,8 +99,24 @@ class _PreviewScreenState extends State<PreviewScreen> {
     super.dispose();
   }
 
-  Future<void> _startServer() async {
-    final server = PreviewServer(Directory(widget.mod.folderPath));
+  Future<void> _startServer(ModEntry mod) async {
+    await _server?.stop();
+    _server = null;
+    if (mounted) {
+      setState(() {
+        _serverReady = false;
+        _animations = [];
+        _skins = [];
+        _currentAnimation = null;
+        _currentSkin = null;
+        _speed = 1.0;
+        _loop = true;
+        _paused = false;
+        _background = 'dark';
+        _loadError = null;
+      });
+    }
+    final server = PreviewServer(Directory(mod.folderPath));
     await server.start();
     _server = server;
     if (!mounted) return;
@@ -72,12 +127,49 @@ class _PreviewScreenState extends State<PreviewScreen> {
     // pakai Pixi 4.2 seperti sebelumnya, supaya perilaku lama tidak
     // berubah; halaman Pixi akan menampilkan error yang jelas).
     final version = await SpineVersion.detectFile(
-      File(widget.mod.skeletonPath),
+      File(mod.skeletonPath),
     );
+    final atlasName =
+        mod.atlasPath != null ? p.basename(mod.atlasPath!) : null;
     final uri = version != null && SpineVersion.majorMinor(version) == '4.1'
-        ? server.previewPlayerUri(widget.mod.skeletonFileName, version)
-        : server.previewUri(widget.mod.skeletonFileName);
+        ? server.previewPlayerUri(
+            mod.skeletonFileName,
+            version,
+            atlasFileName: atlasName,
+          )
+        : server.previewUri(
+            mod.skeletonFileName,
+            atlasFileName: atlasName,
+          );
     await _controller.loadRequest(uri);
+  }
+
+  /// Pindah varian dari dalam preview (hanya online, varian > 1).
+  Future<void> _switchVariant(String label) async {
+    final controller = _variantController;
+    if (controller == null || _switchingVariant) return;
+    if (label == controller.activeLabel) return;
+    setState(() => _switchingVariant = true);
+    final entry = await controller.select(
+      label,
+      (l) async {
+        final resolver = widget.onVariantSelected;
+        if (resolver == null) return null;
+        return resolver(context, l);
+      },
+    );
+    if (!mounted) return;
+    if (entry == null) {
+      setState(() => _switchingVariant = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Varian "$label" gagal dibuka.')),
+      );
+      return;
+    }
+    _currentMod = entry;
+    await _startServer(entry);
+    if (!mounted) return;
+    setState(() => _switchingVariant = false);
   }
 
   void _onBridgeMessage(JavaScriptMessage message) {
@@ -97,15 +189,6 @@ class _PreviewScreenState extends State<PreviewScreen> {
         break;
       case 'error':
         setState(() => _loadError = data['message'] as String?);
-        break;
-      case 'tap':
-        final name = data['animation'] as String? ?? '';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Animasi: $name')),
-        );
-        if (name.isNotEmpty) {
-          setState(() => _currentAnimation = name);
-        }
         break;
       case 'screenshot':
         _saveScreenshot(data['data'] as String? ?? '');
@@ -131,7 +214,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
           await getTemporaryDirectory();
       final file = File(p.join(
         dir.path,
-        'bd2-${widget.mod.name}-${DateTime.now().millisecondsSinceEpoch}.png',
+        'bd2-${_currentMod.name}-${DateTime.now().millisecondsSinceEpoch}.png',
       ));
       await file.writeAsBytes(bytes);
       if (!mounted) return;
@@ -150,8 +233,23 @@ class _PreviewScreenState extends State<PreviewScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.mod.name),
+        title: Text(_currentMod.name),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.zoom_out),
+            tooltip: 'Perkecil',
+            onPressed: () => _runJs('zoomOut()'),
+          ),
+          IconButton(
+            icon: const Icon(Icons.zoom_in),
+            tooltip: 'Perbesar',
+            onPressed: () => _runJs('zoomIn()'),
+          ),
+          IconButton(
+            icon: const Icon(Icons.restart_alt),
+            tooltip: 'Reset zoom',
+            onPressed: () => _runJs('resetView()'),
+          ),
           IconButton(
             icon: const Icon(Icons.fit_screen),
             tooltip: 'Fit ke layar',
@@ -184,10 +282,10 @@ class _PreviewScreenState extends State<PreviewScreen> {
                 else
                   const Center(child: CircularProgressIndicator()),
                 // Fallback statis: kalau Spine gagal, PNG tetap tampil.
-                if (_loadError != null && widget.mod.pngPath != null)
+                if (_loadError != null && _currentMod.pngPath != null)
                   Center(
                     child: Image.file(
-                      File(widget.mod.pngPath!),
+                      File(_currentMod.pngPath!),
                       errorBuilder: (_, _, _) => const Icon(
                         Icons.broken_image,
                         size: 64,
@@ -215,12 +313,14 @@ class _PreviewScreenState extends State<PreviewScreen> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (_variantController?.hasMultiple ?? false)
+            _buildVariantPicker(),
           Row(
             children: [
               Expanded(
                 child: DropdownButtonFormField<String>(
-                  // value dipakai (bukan initialValue) supaya dropdown ikut
-                  // berubah saat animasi diganti lewat tap di karakter.
+                  // value dipakai (bukan initialValue) supaya dropdown
+                  // ikut berubah saat animasi pertama dilaporkan bridge.
                   // ignore: deprecated_member_use
                   value: _currentAnimation,
                   decoration: const InputDecoration(
@@ -330,13 +430,38 @@ class _PreviewScreenState extends State<PreviewScreen> {
                     },
                   ),
                 ),
-              const Spacer(),
-              Text(
-                'Ketuk karakter untuk animasi',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
             ],
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVariantPicker() {
+    final controller = _variantController!;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          const Text('Varian: '),
+          const SizedBox(width: 4),
+          for (final label in controller.labels)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: ChoiceChip(
+                label: Text(label),
+                selected: controller.activeLabel == label,
+                onSelected: _switchingVariant
+                    ? null
+                    : (_) => _switchVariant(label),
+              ),
+            ),
+          if (_switchingVariant)
+            const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
         ],
       ),
     );

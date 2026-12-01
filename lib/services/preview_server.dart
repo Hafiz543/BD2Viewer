@@ -31,20 +31,33 @@ class PreviewServer {
   /// URL halaman preview untuk satu mod (runtime Pixi, Spine 4.2).
   ///
   /// [skeletonFileName] adalah nama file skeleton saja (mis.
-  /// `char000104.skel`) — file atlas/png se-nama akan di-load otomatis
-  /// oleh Pixi Spine dari folder yang sama.
-  Uri previewUri(String skeletonFileName) {
-    return Uri.parse(
-        'http://127.0.0.1:$port/preview.html?skel=${Uri.encodeComponent(skeletonFileName)}');
+  /// `char000104.skel`). [atlasFileName] adalah nama file `.atlas`
+  /// kalau namanya tidak sama dengan skeleton (scanner toleran) —
+  /// halaman preview memakainya langsung, bukan menebak `base.atlas`.
+  Uri previewUri(String skeletonFileName, {String? atlasFileName}) {
+    var url =
+        'http://127.0.0.1:$port/preview.html?skel=${Uri.encodeComponent(skeletonFileName)}';
+    if (atlasFileName != null) {
+      url += '&atlas=${Uri.encodeComponent(atlasFileName)}';
+    }
+    return Uri.parse(url);
   }
 
   /// URL halaman preview spine-player (Spine 4.1, atau 4.2 sebagai
   /// alternatif). [version] adalah string versi lengkap, mis. `4.1.11`;
   /// yang dipakai untuk memilih runtime hanyalah major.minor-nya.
-  Uri previewPlayerUri(String skeletonFileName, String version) {
+  Uri previewPlayerUri(
+    String skeletonFileName,
+    String version, {
+    String? atlasFileName,
+  }) {
     final mm = version.split('.').take(2).join('.');
-    return Uri.parse(
-        'http://127.0.0.1:$port/preview_player.html?skel=${Uri.encodeComponent(skeletonFileName)}&ver=${Uri.encodeComponent(mm)}');
+    var url =
+        'http://127.0.0.1:$port/preview_player.html?skel=${Uri.encodeComponent(skeletonFileName)}&ver=${Uri.encodeComponent(mm)}';
+    if (atlasFileName != null) {
+      url += '&atlas=${Uri.encodeComponent(atlasFileName)}';
+    }
+    return Uri.parse(url);
   }
 
   Future<void> start() async {
@@ -86,7 +99,7 @@ class PreviewServer {
         await _respond(request, HttpStatus.forbidden, 'Akses ditolak');
         return;
       }
-      final file = File(p.join(rootDir.path, relative));
+      var file = File(p.join(rootDir.path, relative));
       final canonicalRoot = p.normalize(rootDir.absolute.path);
       final canonicalFile = p.normalize(file.absolute.path);
       if (!canonicalFile.startsWith(canonicalRoot)) {
@@ -94,8 +107,19 @@ class PreviewServer {
         return;
       }
       if (!await file.exists()) {
-        await _respond(request, HttpStatus.notFound, 'File tidak ditemukan');
-        return;
+        // Fallback: file yang dirujuk atlas (biasanya PNG) kadang ada
+        // di subfolder, sementara atlas hanya menulis nama file-nya.
+        // Cari file dengan basename yang sama di bawah folder mod.
+        final fallback = await _findByBasename(
+          rootDir,
+          p.basename(relative),
+        );
+        if (fallback == null) {
+          await _respond(
+              request, HttpStatus.notFound, 'File tidak ditemukan');
+          return;
+        }
+        file = fallback;
       }
       final bytes = await file.readAsBytes();
       await _respond(request, HttpStatus.ok, bytes,
@@ -104,6 +128,29 @@ class PreviewServer {
       await _respond(
           request, HttpStatus.internalServerError, 'Error server: $e');
     }
+  }
+
+  /// Cari file dengan [basename] yang sama (case-insensitive) di
+  /// bawah [root], rekursif. Dipakai fallback saat path yang diminta
+  /// tidak ada (mis. PNG yang dirujuk atlas tapi tersimpan di
+  /// subfolder). Tetap di dalam root — tidak pernah keluar folder mod.
+  static Future<File?> _findByBasename(
+    Directory root,
+    String basename,
+  ) async {
+    final wanted = basename.toLowerCase();
+    try {
+      await for (final entity
+          in root.list(recursive: true, followLinks: false)) {
+        if (entity is File &&
+            p.basename(entity.path).toLowerCase() == wanted) {
+          return entity;
+        }
+      }
+    } catch (_) {
+      return null;
+    }
+    return null;
   }
 
   static ContentType _contentTypeFor(String filePath) {

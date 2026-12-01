@@ -10,6 +10,18 @@
   4.2.120) dari CDN jsDelivr. File mod (.skel/.json, .atlas, .png) dilayani
   oleh server HTTP lokal Flutter lewat URL relatif, jadi tidak ada file mod
   yang di-upload ke mana pun.
+
+  premultipliedAlpha: false pada PIXI.Application — opsi ini ada di
+  PixiJS 7.4.3 (renderer defaultOptions, diteruskan ke konteks WebGL);
+  aset BD2 memakai straight alpha sehingga konteks premultiplied
+  (default true) bisa menimbulkan pinggiran putih di antara layer.
+  Perhatian: kontrol alpha per-texture di stack ini tetap dari field
+  `pma:` di file .atlas (default false = UNPACK, di-premultiply saat
+  upload GPU) — tidak ada opsi global lain di spine-pixi-v7.
+  Zoom/pan: pinch 2 jari, drag 1 jari, roda mouse, double-tap reset —
+  diterapkan sebagai CSS transform pada #zoom-wrap supaya berlaku untuk
+  runtime apa pun. Tap pada karakter TIDAK menjalankan animasi (sengaja
+  dimatikan atas permintaan user); animasi diganti lewat dropdown.
 -->
 <script src="https://cdn.jsdelivr.net/npm/pixi.js@7.4.3/dist/pixi.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@esotericsoftware/spine-pixi-v7@4.2.120/dist/iife/spine-pixi-v7.js"></script>
@@ -26,6 +38,8 @@
     background-size: 32px 32px;
     background-position: 0 0, 0 16px, 16px -16px, -16px 0;
   }
+  #viewport { position: absolute; inset: 0; overflow: hidden; touch-action: none; }
+  #zoom-wrap { position: absolute; inset: 0; transform-origin: 0 0; will-change: transform; }
   canvas { display: block; touch-action: none; }
   #error {
     display: none; position: absolute; left: 12px; right: 12px; top: 12px;
@@ -42,12 +56,15 @@
 <body>
 <div id="loading">Memuat animasi…</div>
 <div id="error"></div>
+<div id="viewport"><div id="zoom-wrap"></div></div>
 <script>
 (function () {
   var params = new URLSearchParams(window.location.search);
   var skelFile = params.get('skel') || '';
   var base = skelFile.replace(/\.(skel|json)$/i, '');
-  var atlasFile = base + '.atlas';
+  // Atlas bisa bernama lain dari skeleton (scanner toleran): server
+  // Flutter mengirim nama atlas lewat ?atlas= kalau berbeda.
+  var atlasFile = params.get('atlas') || base + '.atlas';
 
   var app = null;
   var spineObj = null;
@@ -58,6 +75,91 @@
   var speed = 1;
   var loop = true;
   var paused = false;
+
+  // ---- Zoom / pan (CSS transform pada #zoom-wrap) ----
+  var viewScale = 1, viewTx = 0, viewTy = 0;
+  var zoomWrap = document.getElementById('zoom-wrap');
+  var viewport = document.getElementById('viewport');
+  function applyView() {
+    if (zoomWrap) {
+      zoomWrap.style.transform =
+        'translate(' + viewTx + 'px,' + viewTy + 'px) scale(' + viewScale + ')';
+    }
+  }
+  function resetView() { viewScale = 1; viewTx = 0; viewTy = 0; applyView(); }
+  function zoomAt(cx, cy, factor) {
+    var ns = Math.min(5, Math.max(0.25, viewScale * factor));
+    var k = ns / viewScale;
+    viewTx = cx - (cx - viewTx) * k;
+    viewTy = cy - (cy - viewTy) * k;
+    viewScale = ns;
+    applyView();
+  }
+  window.zoomIn = function () {
+    zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1.25);
+  };
+  window.zoomOut = function () {
+    zoomAt(window.innerWidth / 2, window.innerHeight / 2, 0.8);
+  };
+  window.resetView = resetView;
+
+  // Pinch 2 jari = zoom, drag 1 jari = geser, double-tap = reset.
+  var pointers = {};
+  var pointerCount = 0;
+  var lastPinch = 0;
+  var lastTap = 0;
+  var dragMoved = false;
+  function pointerList() {
+    var list = [];
+    for (var id in pointers) list.push(pointers[id]);
+    return list;
+  }
+  viewport.addEventListener('pointerdown', function (ev) {
+    try { viewport.setPointerCapture(ev.pointerId); } catch (e) {}
+    if (!pointers[ev.pointerId]) pointerCount++;
+    pointers[ev.pointerId] = { x: ev.clientX, y: ev.clientY };
+    if (pointerCount === 2) {
+      var pts = pointerList();
+      lastPinch = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    }
+    dragMoved = false;
+  });
+  viewport.addEventListener('pointermove', function (ev) {
+    if (!pointers[ev.pointerId]) return;
+    var prev = pointers[ev.pointerId];
+    var dx = ev.clientX - prev.x, dy = ev.clientY - prev.y;
+    pointers[ev.pointerId] = { x: ev.clientX, y: ev.clientY };
+    if (Math.abs(dx) + Math.abs(dy) > 2) dragMoved = true;
+    if (pointerCount === 2) {
+      var pts = pointerList();
+      var dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      if (lastPinch > 0 && dist > 0) {
+        zoomAt((pts[0].x + pts[1].x) / 2, (pts[0].y + pts[1].y) / 2,
+          dist / lastPinch);
+      }
+      lastPinch = dist;
+    } else if (pointerCount === 1) {
+      viewTx += dx; viewTy += dy; applyView();
+    }
+  });
+  function endPointer(ev) {
+    if (pointers[ev.pointerId]) { delete pointers[ev.pointerId]; pointerCount--; }
+    if (pointerCount < 2) lastPinch = 0;
+  }
+  viewport.addEventListener('pointerup', function (ev) {
+    var wasTap = !dragMoved && pointerCount === 1;
+    endPointer(ev);
+    if (wasTap) {
+      var now = Date.now();
+      if (now - lastTap < 300) { resetView(); lastTap = 0; }
+      else lastTap = now;
+    }
+  });
+  viewport.addEventListener('pointercancel', endPointer);
+  viewport.addEventListener('wheel', function (ev) {
+    ev.preventDefault();
+    zoomAt(ev.clientX, ev.clientY, ev.deltaY < 0 ? 1.15 : 1 / 1.15);
+  }, { passive: false });
 
   function send(obj) {
     try {
@@ -103,38 +205,6 @@
     }
   }
 
-  function onCharacterTap() {
-    if (!spineObj || animations.length === 0) return;
-    // 1) Cari animasi sentuh ("touch"/"tap"/"click") kalau ada.
-    var touch = null;
-    for (var i = 0; i < animations.length; i++) {
-      var low = animations[i].toLowerCase();
-      if (low.indexOf('touch') !== -1 || low.indexOf('tap') !== -1 ||
-          low.indexOf('click') !== -1 || low.indexOf('poke') !== -1) {
-        touch = animations[i];
-        break;
-      }
-    }
-    var next = touch;
-    if (!next) {
-      // 2) Putar ulang animasi yang sedang dipilih.
-      next = currentAnimation || animations[0];
-    }
-    if (touch) {
-      // Animasi sentuh biasanya one-shot: mainkan sekali, lalu kembali
-      // ke animasi sebelumnya.
-      var previous = currentAnimation;
-      playAnimation(touch, false);
-      send({ type: 'tap', animation: touch });
-      if (previous && previous !== touch) {
-        spineObj.state.addAnimation(0, previous, loop, 0);
-      }
-      return;
-    }
-    playAnimation(next, loop);
-    send({ type: 'tap', animation: next });
-  }
-
   async function load() {
     if (!skelFile) {
       showError('Tidak ada file skeleton yang dipilih.');
@@ -156,9 +226,11 @@
         resolution: window.devicePixelRatio || 1,
         autoDensity: true,
         resizeTo: window,
-        preserveDrawingBuffer: true
+        preserveDrawingBuffer: true,
+        // Aset BD2 memakai straight alpha (lihat komentar header).
+        premultipliedAlpha: false
       });
-      document.body.appendChild(app.view);
+      document.getElementById('zoom-wrap').appendChild(app.view);
 
       PIXI.Assets.add({ alias: 'skel', src: skelFile });
       PIXI.Assets.add({ alias: 'atlas', src: atlasFile });
@@ -189,13 +261,6 @@
       }
 
       spineObj.state.data.defaultMix = 0.2;
-      spineObj.interactive = true;
-      spineObj.on('pointerdown', onCharacterTap);
-      // Ketuk di luar karakter (tapi masih di layar) juga memicu animasi,
-      // seperti mengetuk karakter di dalam game.
-      app.view.addEventListener('pointerdown', function (ev) {
-        if (ev.target === app.view) onCharacterTap();
-      });
 
       app.stage.addChild(spineObj);
       fit();
@@ -246,7 +311,7 @@
     if (mode === 'light') document.body.classList.add('bg-light');
     if (mode === 'grid') document.body.classList.add('bg-grid');
   };
-  window.fitView = function () { fit(); };
+  window.fitView = function () { resetView(); fit(); };
   window.takeScreenshot = function () {
     if (!app) return;
     try {

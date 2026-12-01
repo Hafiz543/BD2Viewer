@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import '../models/mod_entry.dart';
 import '../services/favorites.dart';
 import '../services/mod_scanner.dart';
+import '../services/scan_result.dart';
+import '../services/storage_permission.dart';
 import 'preview_screen.dart';
 
 /// Layar utama: daftar mod. UI simpel, satu layar.
@@ -27,6 +29,8 @@ class _ModListScreenState extends State<ModListScreen> {
   String _query = '';
   bool _favoritesOnly = false;
   final _searchController = TextEditingController();
+  ScanResult? _lastScan;
+  StorageAccess? _permission;
 
   @override
   void initState() {
@@ -54,11 +58,32 @@ class _ModListScreenState extends State<ModListScreen> {
 
   Future<void> _scan() async {
     if (_folder == null) return;
-    setState(() => _loading = true);
-    final mods = await ModScanner.scan(_folder!);
+    setState(() {
+      _loading = true;
+      _permission = null;
+    });
+    // Android modern tidak memberi akses baca folder begitu saja:
+    // tanpa izin ini dart:io tidak bisa me-list /storage/emulated/0/bd2
+    // dan scan diam-diam menghasilkan 0 mod.
+    if (Platform.isAndroid) {
+      final access = await StoragePermission.ensure();
+      if (access != StorageAccess.granted) {
+        if (!mounted) return;
+        setState(() {
+          _loading = false;
+          _permission = access;
+          _mods = [];
+          _lastScan = null;
+        });
+        return;
+      }
+      await StoragePermission.requestMediaPermissions();
+    }
+    final result = await ModScanner.scanDetailed(_folder!);
     if (!mounted) return;
     setState(() {
-      _mods = mods;
+      _mods = result.mods;
+      _lastScan = result;
       _loading = false;
     });
   }
@@ -245,17 +270,99 @@ class _ModListScreenState extends State<ModListScreen> {
   }
 
   Widget _buildEmptyMods() {
-    return const Center(
+    // Izin ditolak: jelaskan dan arahkan ke pengaturan aplikasi.
+    if (_permission != null && _permission != StorageAccess.granted) {
+      final permanent = _permission == StorageAccess.permanentlyDenied;
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.folder_off_outlined, size: 64),
+              const SizedBox(height: 16),
+              const Text(
+                'Izin baca storage belum diberikan',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                permanent
+                    ? 'Izin "Akses Semua File" pernah ditolak. Aktifkan di '
+                        'Pengaturan > Aplikasi > BD2 Viewer > Izin, lalu '
+                        'tekan Perbarui.'
+                    : 'Aplikasi butuh izin baca storage (di Android 11+ '
+                        'bernama "Akses Semua File") supaya bisa membaca '
+                        'folder mod di HP.',
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: () async {
+                  await StoragePermission.openSettings();
+                },
+                icon: const Icon(Icons.settings),
+                label: const Text('Buka Pengaturan'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: _scan,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Coba Lagi'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    // 0 mod tapi scan berjalan: tampilkan kenapa, bukan layar kosong.
+    final scan = _lastScan;
+    final details = scan == null
+        ? ''
+        : '\nFolder: ${_folder!}'
+            '\nFolder ada: ${scan.rootExists ? 'ya' : 'TIDAK'}'
+            '\nBisa dibaca/di-list: ${scan.listable ? 'ya' : 'TIDAK'}'
+            '\nFile terlihat saat scan: ${scan.filesSeen}'
+            '${scan.error != null ? '\nError: ${scan.error}' : ''}';
+    return Center(
       child: Padding(
-        padding: EdgeInsets.all(24),
-        child: Text(
-          'Tidak ada mod di folder ini.\n\nContoh struktur folder:\n'
-          '📁 Mods/\n'
-          '  📁 Lathel/\n'
-          '    char000104.skel\n'
-          '    char000104.atlas\n'
-          '    char000104.png',
-          textAlign: TextAlign.center,
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.search_off, size: 64),
+            const SizedBox(height: 16),
+            const Text(
+              'Tidak ada mod di folder ini',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Periksa folder yang dipilih sudah benar.$details'
+              '\n\nContoh struktur folder:\n'
+              '📁 Mods/\n'
+              '  📁 Lathel/\n'
+              '    char000104.skel\n'
+              '    char000104.atlas\n'
+              '    char000104.png',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: _scan,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Perbarui'),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _pickFolder,
+              icon: const Icon(Icons.folder_open),
+              label: const Text('Ganti Folder'),
+            ),
+          ],
         ),
       ),
     );
