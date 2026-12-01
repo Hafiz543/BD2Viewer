@@ -20,8 +20,11 @@
   upload GPU) — tidak ada opsi global lain di spine-pixi-v7.
   Zoom/pan: pinch 2 jari, drag 1 jari, roda mouse, double-tap reset —
   diterapkan sebagai CSS transform pada #zoom-wrap supaya berlaku untuk
-  runtime apa pun. Tap pada karakter TIDAK menjalankan animasi (sengaja
-  dimatikan atas permintaan user); animasi diganti lewat dropdown.
+  runtime apa pun. Tap: MATI secara default; kalau Flutter menyalakan
+  lewat setTapEnabled(true), satu tap (bukan drag, bukan double-tap)
+  pindah ke animasi berikutnya secara berurutan, lalu kirim
+  {type: 'tap'} supaya dropdown Flutter ikut berubah. Tidak ada
+  SnackBar/notifikasi dari tap — dropdown sudah menunjukkan animasinya.
 -->
 <script src="https://cdn.jsdelivr.net/npm/pixi.js@7.4.3/dist/pixi.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@esotericsoftware/spine-pixi-v7@4.2.120/dist/iife/spine-pixi-v7.js"></script>
@@ -103,6 +106,20 @@
   };
   window.resetView = resetView;
 
+  // Tap pindah ke animasi berikutnya: MATI secara default, Flutter
+  // menyalakan lewat setTapEnabled(true). Tap tunggal dijeda 300ms
+  // dulu supaya double-tap (reset zoom) tidak ikut memicu ganti animasi.
+  var tapEnabled = false;
+  var tapTimer = null;
+  function nextAnimation() {
+    if (!spineObj || animations.length === 0) return;
+    var idx = animations.indexOf(currentAnimation);
+    var next = animations[(idx + 1) % animations.length];
+    playAnimation(next, loop);
+    send({ type: 'tap', animation: next });
+  }
+  window.setTapEnabled = function (b) { tapEnabled = !!b; };
+
   // Pinch 2 jari = zoom, drag 1 jari = geser, double-tap = reset.
   var pointers = {};
   var pointerCount = 0;
@@ -151,8 +168,17 @@
     endPointer(ev);
     if (wasTap) {
       var now = Date.now();
-      if (now - lastTap < 300) { resetView(); lastTap = 0; }
-      else lastTap = now;
+      if (now - lastTap < 300) {
+        if (tapTimer) { clearTimeout(tapTimer); tapTimer = null; }
+        resetView(); lastTap = 0;
+      } else {
+        lastTap = now;
+        if (tapTimer) clearTimeout(tapTimer);
+        tapTimer = setTimeout(function () {
+          tapTimer = null;
+          if (tapEnabled) nextAnimation();
+        }, 300);
+      }
     }
   });
   viewport.addEventListener('pointercancel', endPointer);

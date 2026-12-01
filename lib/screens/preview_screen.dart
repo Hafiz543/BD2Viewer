@@ -69,6 +69,10 @@ class _PreviewScreenState extends State<PreviewScreen> {
   double _speed = 1.0;
   bool _loop = true;
   bool _paused = false;
+  // Tap = animasi berikutnya: MATI secara default, bisa dinyalakan
+  // dari toggle di bawah. Tidak ada SnackBar saat tap — dropdown
+  // Animasi sudah menunjukkan animasi yang sedang diputar.
+  bool _tapNextEnabled = false;
   String _background = 'dark';
   String? _loadError;
 
@@ -112,6 +116,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
         _speed = 1.0;
         _loop = true;
         _paused = false;
+        _tapNextEnabled = false;
         _background = 'dark';
         _loadError = null;
       });
@@ -189,6 +194,15 @@ class _PreviewScreenState extends State<PreviewScreen> {
         break;
       case 'error':
         setState(() => _loadError = data['message'] as String?);
+        break;
+      case 'tap':
+        // Tap pindah ke animasi berikutnya (kalau toggle menyala).
+        // Hanya update dropdown — sengaja tanpa SnackBar supaya tidak
+        // menutupi layar/kontrol seperti "Animasi: idle" sebelumnya.
+        final name = data['animation'] as String?;
+        if (name != null && name.isNotEmpty) {
+          setState(() => _currentAnimation = name);
+        }
         break;
       case 'screenshot':
         _saveScreenshot(data['data'] as String? ?? '');
@@ -406,6 +420,18 @@ class _PreviewScreenState extends State<PreviewScreen> {
                     ),
                   ],
                 ),
+              ),
+            ],
+          ),
+          Row(
+            children: [
+              const Text('Tap = animasi berikutnya'),
+              Switch(
+                value: _tapNextEnabled,
+                onChanged: (v) {
+                  setState(() => _tapNextEnabled = v);
+                  _runJs('setTapEnabled($v)');
+                },
               ),
             ],
           ),
