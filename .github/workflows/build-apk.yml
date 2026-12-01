@@ -63,11 +63,14 @@ jobs:
         run: flutter test
 
       - name: Build debug APK
-        run: flutter build apk --debug
+        # --split-per-abi: satu APK per arsitektur CPU (arm64, arm 32-bit,
+        # x86_64). Isi/fitur tiap APK sama persis, cuma library native
+        # arsitektur lain yang tidak ikut — jadi tiap file jauh lebih kecil.
+        run: flutter build apk --debug --split-per-abi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: bd2-viewer-debug-apk
-          path: build/app/outputs/flutter-apk/app-debug.apk
+          path: build/app/outputs/flutter-apk/app-*-debug.apk
           
