@@ -119,7 +119,7 @@
   // viewport saat ini. Player menambahkan padding 10% di tiap sisi
   // (PAD = 1.2) di atas kotak yang kita set.
   var PAD = 1.2;
-  var ZOOM_MIN = 0.5, ZOOM_MAX = 50;
+  var ZOOM_MIN = 0.5, ZOOM_MAX = 120;
   var baseBounds = null;
   var zoom = 1, centerX = 0, centerY = 0;
 
@@ -159,6 +159,25 @@
       centerX = baseBounds.x + baseBounds.width / 2;
       centerY = baseBounds.y + baseBounds.height / 2;
     }
+  }
+
+  // Simpan / kembalikan kamera (zoom + titik tengah) saat kotak animasi
+  // dihitung ulang. Ganti animasi/skin tidak boleh me-reset kamera kalau
+  // pengguna sudah nge-zoom atau menggeser; kalau masih fit penuh,
+  // kamera dihitung ulang ke kotak baru (fit ulang).
+  var savedZoom = null, savedCX = 0, savedCY = 0, savedWasUser = false;
+  function saveCamera() {
+    if (!baseBounds) return;
+    var cx = baseBounds.x + baseBounds.width / 2;
+    var cy = baseBounds.y + baseBounds.height / 2;
+    savedWasUser = (zoom !== 1 || centerX !== cx || centerY !== cy);
+    savedZoom = zoom; savedCX = centerX; savedCY = centerY;
+  }
+  function restoreCamera() {
+    if (savedZoom === null) { resetCameraState(); return; }
+    if (savedWasUser) { zoom = savedZoom; centerX = savedCX; centerY = savedCY; }
+    else resetCameraState();
+    savedZoom = null;
   }
 
   // Terapkan kamera: isi override viewport di config lalu minta player
@@ -397,14 +416,13 @@
     if (!player || !name) return;
     var useLoop = (typeof shouldLoop === 'boolean') ? shouldLoop : loop;
     try {
-      // Ganti animasi = kamera kembali fit penuh (kotak animasi baru
-      // dihitung ulang), jadi hapus dulu override viewport lama.
-      // Skin baru juga bisa mengubah kotak, jadi hitung ulang juga.
+      // Ganti animasi = kotak animasi baru dihitung ulang, tapi kamera
+      // (zoom + posisi) dipertahankan — jangan di-reset ke fit penuh.
+      // Override viewport lama dibiarkan (tidak dihapus) supaya tidak
+      // sempat fit ulang sebelum kamera baru diterapkan.
       if (name !== currentAnimation || baseBounds === null) {
-        var vp = player.config.viewport;
-        delete vp.x; delete vp.y; delete vp.width; delete vp.height;
+        saveCamera();
         baseBounds = null;
-        resetCameraState();
       }
       if (typeof player.setAnimation === 'function') {
         player.setAnimation(name, useLoop);
@@ -416,8 +434,9 @@
       currentAnimation = name;
       if (!baseBounds) {
         baseBounds = computeBaseBounds();
-        resetCameraState();
+        restoreCamera();
       }
+      applyCamera();
     } catch (e) {
       showError('Animasi "' + name + '" gagal diputar: ' + e.message);
     }
@@ -433,7 +452,9 @@
         player.skeleton.setSlotsToSetupPose();
       }
       currentSkin = name;
-      // Skin baru bisa mengubah kotak animasi: paksa hitung ulang.
+      // Skin baru bisa mengubah kotak animasi: paksa hitung ulang,
+      // tapi simpan dulu kamera supaya tidak ke-reset.
+      saveCamera();
       baseBounds = null;
       if (currentAnimation) setAnim(currentAnimation, loop);
     } catch (e) {
