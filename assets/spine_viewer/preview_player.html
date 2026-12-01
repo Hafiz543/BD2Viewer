@@ -19,13 +19,29 @@
   premultipliedAlpha: false — aset BD2 diekspor dengan alpha lurus
   (straight alpha); default spine-player (true) memakai blend mode
   ONE sehingga muncul pinggiran putih (halo) di antara layer karakter.
-  Zoom/pan: pinch 2 jari, drag 1 jari, roda mouse, double-tap reset —
-  diterapkan sebagai CSS transform pada #zoom-wrap supaya berlaku untuk
-  runtime apa pun. Tap: MATI secara default; kalau Flutter menyalakan
-  lewat setTapEnabled(true), satu tap (bukan drag, bukan double-tap)
+
+  KUALITAS / ZOOM (v0.3.3): zoom TIDAK lagi memakai CSS transform
+  (itu yang bikin gambar burik: canvas yang resolusinya tetap lalu
+  diperbesar pakai CSS). Zoom sekarang memakai kamera spine-player
+  sendiri: viewport (kotak dunia yang terlihat) diperkecil di sekitar
+  titik jepit, lalu player me-render ulang skeleton pada resolusi
+  penuh canvas (canvas.width = lebar layar x devicePixelRatio).
+  Hasilnya setajam tekstur aslinya (.atlas/.png), sampai zoom 12x.
+  Caranya: player.config.viewport diisi kotak zoom (x/y/width/height
+  dalam satuan dunia), lalu player.setViewport(namaAnimasi) — cara
+  ini tidak me-restart animasi (setViewport hanya mengganti kamera).
+  transitionTime: 0 supaya zoom/pan langsung terasa, tanpa animasi
+  transisi 0.25 detik bawaan player.
+  Tap: MATI secara default; kalau Flutter menyalakan lewat
+  setTapEnabled(true), satu tap (bukan drag, bukan double-tap)
   pindah ke animasi berikutnya secara berurutan, lalu kirim
   {type: 'tap'} supaya dropdown Flutter ikut berubah. Tidak ada
   SnackBar/notifikasi dari tap — dropdown sudah menunjukkan animasinya.
+  Seekbar: slider di bawah layar (seperti web viewer Jelosus2) untuk
+  memilih posisi adegan. Saat digeser animasi dijeda sementara, lalu
+  dilanjutkan lagi kalau sebelumnya sedang main. Seek memakai cara
+  yang sama seperti slider bawaan spine-player: set trackTime lalu
+  animationState.apply + updateWorldTransform.
   Protokolnya sama dengan preview.html: kirim JSON lewat
   window.SpineBridge.postMessage({type: 'ready'|'error'|'tap'|
   'screenshot', ...}) dan terima perintah lewat fungsi window
@@ -46,7 +62,6 @@
     background-position: 0 0, 0 16px, 16px -16px, -16px 0;
   }
   #viewport { position: absolute; inset: 0; overflow: hidden; touch-action: none; }
-  #zoom-wrap { position: absolute; inset: 0; transform-origin: 0 0; will-change: transform; }
   #player-container { position: absolute; inset: 0; touch-action: none; }
   #player-container canvas { display: block; width: 100% !important; height: 100% !important; }
   #error {
@@ -59,12 +74,24 @@
     position: absolute; inset: 0; display: flex; align-items: center;
     justify-content: center; color: #bbb; font: 16px sans-serif; z-index: 5;
   }
+  /* Seekbar ala Jelosus2: pil gelap transparan di bawah layar. */
+  #seekbar {
+    display: none; position: absolute; left: 12px; right: 12px; bottom: 10px;
+    align-items: center; gap: 10px; z-index: 20;
+    padding: 6px 12px; border-radius: 999px;
+    background: rgba(0, 0, 0, 0.55); color: #eee;
+    font: 12px/1 sans-serif;
+  }
+  #seekbar.show { display: flex; }
+  #seek { flex: 1; margin: 0; accent-color: #4dd0e1; height: 20px; }
+  #seek-time { white-space: nowrap; }
 </style>
 </head>
 <body>
 <div id="loading">Memuat animasi…</div>
 <div id="error"></div>
-<div id="viewport"><div id="zoom-wrap"><div id="player-container"></div></div></div>
+<div id="viewport"><div id="player-container"></div></div>
+<div id="seekbar"><input type="range" id="seek" min="0" max="1000" value="0" step="1"><span id="seek-time">0:00 / 0:00</span></div>
 <script>
 (function () {
   var params = new URLSearchParams(window.location.search);
@@ -85,24 +112,108 @@
   var loop = true;
   var paused = false;
 
-  // ---- Zoom / pan (CSS transform pada #zoom-wrap) ----
-  var viewScale = 1, viewTx = 0, viewTy = 0;
-  var zoomWrap = document.getElementById('zoom-wrap');
-  var viewport = document.getElementById('viewport');
-  function applyView() {
-    if (zoomWrap) {
-      zoomWrap.style.transform =
-        'translate(' + viewTx + 'px,' + viewTy + 'px) scale(' + viewScale + ')';
+  // ---- Kamera (zoom/pan) ----
+  // baseBounds = kotak animasi saat ini (satuan dunia), dihitung dengan
+  // sampling yang sama seperti player (100 langkah). zoom = 1 berarti
+  // fit penuh; makin besar makin dekat. centerX/centerY = titik tengah
+  // viewport saat ini. Player menambahkan padding 10% di tiap sisi
+  // (PAD = 1.2) di atas kotak yang kita set.
+  var PAD = 1.2;
+  var ZOOM_MIN = 0.5, ZOOM_MAX = 12;
+  var baseBounds = null;
+  var zoom = 1, centerX = 0, centerY = 0;
+
+  function computeBaseBounds() {
+    if (!player || !player.skeleton || !currentAnimation) return null;
+    try {
+      var skel = player.skeleton;
+      var anim = skel.data.findAnimation(currentAnimation);
+      if (!anim) return null;
+      var steps = 100, stepTime = anim.duration > 0 ? anim.duration / steps : 0;
+      var minX = 1e8, maxX = -1e8, minY = 1e8, maxY = -1e8;
+      var offset = new spine.Vector2(), size = new spine.Vector2();
+      skel.setToSetupPose();
+      var t = 0;
+      for (var i = 0; i < steps; i++, t += stepTime) {
+        anim.apply(skel, t, t, false, [], 1, 0, 0);
+        skel.updateWorldTransform();
+        skel.getBounds(offset, size);
+        if (!isNaN(offset.x) && !isNaN(size.x) && size.x > 0 && size.y > 0) {
+          minX = Math.min(offset.x, minX); maxX = Math.max(offset.x + size.x, maxX);
+          minY = Math.min(offset.y, minY); maxY = Math.max(offset.y + size.y, maxY);
+        }
+      }
+      // Kembalikan pose ke animasi yang sedang berjalan.
+      if (player.animationState) player.animationState.apply(skel);
+      skel.updateWorldTransform();
+      if (minX === 1e8) return null;
+      return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+    } catch (e) {
+      return null;
     }
   }
-  function resetView() { viewScale = 1; viewTx = 0; viewTy = 0; applyView(); }
+
+  function resetCameraState() {
+    zoom = 1;
+    if (baseBounds) {
+      centerX = baseBounds.x + baseBounds.width / 2;
+      centerY = baseBounds.y + baseBounds.height / 2;
+    }
+  }
+
+  // Terapkan kamera: isi override viewport di config lalu minta player
+  // mengganti kameranya. Kalau masih fit penuh, override dihapus supaya
+  // player memakai hitungan bawaannya sendiri.
+  function applyCamera() {
+    if (!player || !baseBounds || !currentAnimation) return;
+    var vp = player.config.viewport;
+    if (zoom === 1 && centerX === baseBounds.x + baseBounds.width / 2 &&
+        centerY === baseBounds.y + baseBounds.height / 2) {
+      delete vp.x; delete vp.y; delete vp.width; delete vp.height;
+    } else {
+      var w = Math.max(10, baseBounds.width / zoom);
+      var h = Math.max(10, baseBounds.height / zoom);
+      vp.x = centerX - w / 2; vp.y = centerY - h / 2;
+      vp.width = w; vp.height = h;
+    }
+    try { player.setViewport(currentAnimation); } catch (e) {}
+  }
+
+  function resetView() { resetCameraState(); applyCamera(); }
+
+  // Satuan dunia per piksel layar (device px) untuk viewport saat ini.
+  function cameraScale() {
+    if (!player || !player.canvas || !baseBounds) return 0;
+    var w = (baseBounds.width / zoom) * PAD;
+    var h = (baseBounds.height / zoom) * PAD;
+    return Math.max(w / player.canvas.width, h / player.canvas.height);
+  }
+
   function zoomAt(cx, cy, factor) {
-    var ns = Math.min(5, Math.max(0.25, viewScale * factor));
-    var k = ns / viewScale;
-    viewTx = cx - (cx - viewTx) * k;
-    viewTy = cy - (cy - viewTy) * k;
-    viewScale = ns;
-    applyView();
+    if (!player || !baseBounds) return;
+    var newZoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom * factor));
+    if (newZoom === zoom) return;
+    var dpr = window.devicePixelRatio || 1;
+    var scale = cameraScale();
+    if (!scale) return;
+    var cw = player.canvas.clientWidth, ch = player.canvas.clientHeight;
+    // Titik dunia di bawah jari/kursor harus tetap di tempat yang sama.
+    var anchorX = centerX + (cx - cw / 2) * dpr * scale;
+    var anchorY = centerY - (cy - ch / 2) * dpr * scale;
+    var ratio = zoom / newZoom;
+    centerX = anchorX + (centerX - anchorX) * ratio;
+    centerY = anchorY + (centerY - anchorY) * ratio;
+    zoom = newZoom;
+    applyCamera();
+  }
+  function panBy(dx, dy) {
+    if (!player || !baseBounds) return;
+    var dpr = window.devicePixelRatio || 1;
+    var scale = cameraScale();
+    if (!scale) return;
+    centerX -= dx * dpr * scale;
+    centerY += dy * dpr * scale;
+    applyCamera();
   }
   window.zoomIn = function () {
     zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1.25);
@@ -126,7 +237,8 @@
   }
   window.setTapEnabled = function (b) { tapEnabled = !!b; };
 
-  // Pinch 2 jari = zoom, drag 1 jari = geser, double-tap = reset.
+  // Pinch 2 jari = zoom kamera, drag 1 jari = geser, double-tap = reset.
+  var viewport = document.getElementById('viewport');
   var pointers = {};
   var pointerCount = 0;
   var lastPinch = 0;
@@ -162,7 +274,7 @@
       }
       lastPinch = dist;
     } else if (pointerCount === 1) {
-      viewTx += dx; viewTy += dy; applyView();
+      panBy(dx, dy);
     }
   });
   function endPointer(ev) {
@@ -193,6 +305,77 @@
     zoomAt(ev.clientX, ev.clientY, ev.deltaY < 0 ? 1.15 : 1 / 1.15);
   }, { passive: false });
 
+  // ---- Seekbar ----
+  var seekBar = document.getElementById('seekbar');
+  var seekEl = document.getElementById('seek');
+  var seekTimeEl = document.getElementById('seek-time');
+  var scrubbing = false;
+  var scrubWasPlaying = false;
+
+  function fmtTime(s) {
+    s = Math.max(0, Math.floor(s || 0));
+    return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
+  }
+  function currentTrack() {
+    if (!player || !player.animationState) return null;
+    try {
+      var entry = player.animationState.getCurrent(0);
+      if (!entry || !entry.animation) return null;
+      return { duration: entry.animation.duration, time: entry.trackTime };
+    } catch (e) {
+      return null;
+    }
+  }
+  function seekTo(t) {
+    if (!player || !player.animationState || !player.skeleton) return;
+    try {
+      var entry = player.animationState.getCurrent(0);
+      if (!entry || !entry.animation || entry.animation.duration <= 0) return;
+      t = Math.max(0, Math.min(entry.animation.duration, t));
+      entry.trackTime = t;
+      try { player.playTime = t; } catch (e) {}
+      player.animationState.apply(player.skeleton);
+      player.skeleton.updateWorldTransform();
+    } catch (e) {}
+  }
+  function pauseInternal() {
+    try { if (typeof player.pause === 'function') player.pause(); } catch (e) {}
+    if (player && player.animationState) player.animationState.timeScale = 0;
+  }
+  function resumeInternal() {
+    try { if (typeof player.play === 'function') player.play(); } catch (e) {}
+    if (player && player.animationState) player.animationState.timeScale = speed;
+  }
+  seekEl.addEventListener('input', function () {
+    var tr = currentTrack();
+    if (!tr || tr.duration <= 0) return;
+    if (!scrubbing) {
+      scrubbing = true;
+      scrubWasPlaying = !paused;
+      if (scrubWasPlaying) pauseInternal();
+    }
+    seekTo(tr.duration * seekEl.value / 1000);
+    seekTimeEl.textContent = fmtTime(tr.duration * seekEl.value / 1000) + ' / ' + fmtTime(tr.duration);
+  });
+  seekEl.addEventListener('change', function () {
+    if (!scrubbing) return;
+    scrubbing = false;
+    if (scrubWasPlaying && !paused) resumeInternal();
+  });
+  function tickSeek() {
+    requestAnimationFrame(tickSeek);
+    if (scrubbing) return;
+    var tr = currentTrack();
+    if (!tr || tr.duration <= 0) {
+      seekBar.classList.remove('show');
+      return;
+    }
+    seekBar.classList.add('show');
+    seekEl.value = Math.round(1000 * tr.time / tr.duration);
+    seekTimeEl.textContent = fmtTime(tr.time) + ' / ' + fmtTime(tr.duration);
+  }
+  requestAnimationFrame(tickSeek);
+
   function send(obj) {
     try {
       if (window.SpineBridge && window.SpineBridge.postMessage) {
@@ -214,6 +397,15 @@
     if (!player || !name) return;
     var useLoop = (typeof shouldLoop === 'boolean') ? shouldLoop : loop;
     try {
+      // Ganti animasi = kamera kembali fit penuh (kotak animasi baru
+      // dihitung ulang), jadi hapus dulu override viewport lama.
+      // Skin baru juga bisa mengubah kotak, jadi hitung ulang juga.
+      if (name !== currentAnimation || baseBounds === null) {
+        var vp = player.config.viewport;
+        delete vp.x; delete vp.y; delete vp.width; delete vp.height;
+        baseBounds = null;
+        resetCameraState();
+      }
       if (typeof player.setAnimation === 'function') {
         player.setAnimation(name, useLoop);
       } else if (player.animationState) {
@@ -222,6 +414,10 @@
       if (player.animationState) player.animationState.timeScale = paused ? 0 : speed;
       if (typeof player.timeScale !== 'undefined') player.timeScale = paused ? 0 : speed;
       currentAnimation = name;
+      if (!baseBounds) {
+        baseBounds = computeBaseBounds();
+        resetCameraState();
+      }
     } catch (e) {
       showError('Animasi "' + name + '" gagal diputar: ' + e.message);
     }
@@ -237,6 +433,8 @@
         player.skeleton.setSlotsToSetupPose();
       }
       currentSkin = name;
+      // Skin baru bisa mengubah kotak animasi: paksa hitung ulang.
+      baseBounds = null;
       if (currentAnimation) setAnim(currentAnimation, loop);
     } catch (e) {
       showError('Skin "' + name + '" gagal dipakai: ' + e.message);
@@ -268,6 +466,8 @@
       // Aset BD2 memakai straight alpha: default true membuat blend
       // mode SRC_ALPHA diganti ONE sehingga muncul halo putih.
       premultipliedAlpha: false,
+      // Tanpa transisi viewport supaya zoom/pan terasa langsung.
+      viewport: { transitionTime: 0 },
       success: function (p) {
         try {
           var data = p.skeleton.data;

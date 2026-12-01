@@ -2,7 +2,7 @@ name: bd2_viewer
 description: "Viewer mod BrownDust 2 (Spine) — lihat animasi mod tanpa install."
 publish_to: 'none'
 
-version: 0.3.2+1
+version: 0.3.3+1
 
 environment:
   sdk: ^3.13.7

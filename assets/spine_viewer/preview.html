@@ -18,13 +18,24 @@
   Perhatian: kontrol alpha per-texture di stack ini tetap dari field
   `pma:` di file .atlas (default false = UNPACK, di-premultiply saat
   upload GPU) — tidak ada opsi global lain di spine-pixi-v7.
-  Zoom/pan: pinch 2 jari, drag 1 jari, roda mouse, double-tap reset —
-  diterapkan sebagai CSS transform pada #zoom-wrap supaya berlaku untuk
-  runtime apa pun. Tap: MATI secara default; kalau Flutter menyalakan
-  lewat setTapEnabled(true), satu tap (bukan drag, bukan double-tap)
+
+  KUALITAS / ZOOM (v0.3.3): zoom TIDAK lagi memakai CSS transform
+  (itu yang bikin gambar burik: canvas yang resolusinya tetap lalu
+  diperbesar pakai CSS). Zoom sekarang mengubah skala objek Spine
+  langsung (spineObj.scale) dan posisinya — Pixi me-render ulang
+  tiap frame pada resolusi penuh canvas (resolution =
+  devicePixelRatio), jadi hasilnya setajam tekstur aslinya
+  (.atlas/.png), sampai zoom 12x. Pan menggeser posisi objek.
+  Tap: MATI secara default; kalau Flutter menyalakan lewat
+  setTapEnabled(true), satu tap (bukan drag, bukan double-tap)
   pindah ke animasi berikutnya secara berurutan, lalu kirim
   {type: 'tap'} supaya dropdown Flutter ikut berubah. Tidak ada
   SnackBar/notifikasi dari tap — dropdown sudah menunjukkan animasinya.
+  Seekbar: slider di bawah layar (seperti web viewer Jelosus2) untuk
+  memilih posisi adegan. Saat digeser animasi dijeda sementara, lalu
+  dilanjutkan lagi kalau sebelumnya sedang main. Seek memakai cara
+  yang sama seperti slider bawaan spine-player: set trackTime lalu
+  state.apply + updateWorldTransform.
 -->
 <script src="https://cdn.jsdelivr.net/npm/pixi.js@7.4.3/dist/pixi.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@esotericsoftware/spine-pixi-v7@4.2.120/dist/iife/spine-pixi-v7.js"></script>
@@ -42,7 +53,6 @@
     background-position: 0 0, 0 16px, 16px -16px, -16px 0;
   }
   #viewport { position: absolute; inset: 0; overflow: hidden; touch-action: none; }
-  #zoom-wrap { position: absolute; inset: 0; transform-origin: 0 0; will-change: transform; }
   canvas { display: block; touch-action: none; }
   #error {
     display: none; position: absolute; left: 12px; right: 12px; top: 12px;
@@ -54,12 +64,24 @@
     position: absolute; inset: 0; display: flex; align-items: center;
     justify-content: center; color: #bbb; font: 16px sans-serif; z-index: 5;
   }
+  /* Seekbar ala Jelosus2: pil gelap transparan di bawah layar. */
+  #seekbar {
+    display: none; position: absolute; left: 12px; right: 12px; bottom: 10px;
+    align-items: center; gap: 10px; z-index: 20;
+    padding: 6px 12px; border-radius: 999px;
+    background: rgba(0, 0, 0, 0.55); color: #eee;
+    font: 12px/1 sans-serif;
+  }
+  #seekbar.show { display: flex; }
+  #seek { flex: 1; margin: 0; accent-color: #4dd0e1; height: 20px; }
+  #seek-time { white-space: nowrap; }
 </style>
 </head>
 <body>
 <div id="loading">Memuat animasi…</div>
 <div id="error"></div>
-<div id="viewport"><div id="zoom-wrap"></div></div>
+<div id="viewport"></div>
+<div id="seekbar"><input type="range" id="seek" min="0" max="1000" value="0" step="1"><span id="seek-time">0:00 / 0:00</span></div>
 <script>
 (function () {
   var params = new URLSearchParams(window.location.search);
@@ -79,24 +101,39 @@
   var loop = true;
   var paused = false;
 
-  // ---- Zoom / pan (CSS transform pada #zoom-wrap) ----
-  var viewScale = 1, viewTx = 0, viewTy = 0;
-  var zoomWrap = document.getElementById('zoom-wrap');
+  // ---- Kamera (zoom/pan) ----
+  // fitScale/fitX/fitY = posisi "fit ke layar" dari fit(). Zoom/pan
+  // diterapkan sebagai pengali/offset di atasnya, langsung pada objek
+  // Spine — Pixi me-render ulang tiap frame, jadi tetap tajam.
+  var ZOOM_MIN = 0.5, ZOOM_MAX = 12;
+  var fitScale = 1, fitX = 0, fitY = 0;
+  var camScale = 1, camX = 0, camY = 0;
   var viewport = document.getElementById('viewport');
-  function applyView() {
-    if (zoomWrap) {
-      zoomWrap.style.transform =
-        'translate(' + viewTx + 'px,' + viewTy + 'px) scale(' + viewScale + ')';
-    }
+
+  function applyCam() {
+    if (!spineObj) return;
+    spineObj.scale.set(fitScale * camScale);
+    spineObj.x = fitX + camX;
+    spineObj.y = fitY + camY;
   }
-  function resetView() { viewScale = 1; viewTx = 0; viewTy = 0; applyView(); }
+  function resetView() { camScale = 1; camX = 0; camY = 0; applyCam(); }
   function zoomAt(cx, cy, factor) {
-    var ns = Math.min(5, Math.max(0.25, viewScale * factor));
-    var k = ns / viewScale;
-    viewTx = cx - (cx - viewTx) * k;
-    viewTy = cy - (cy - viewTy) * k;
-    viewScale = ns;
-    applyView();
+    if (!spineObj) return;
+    var ns = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, camScale * factor));
+    if (ns === camScale) return;
+    var k = ns / camScale;
+    // Titik di bawah jari/kursor harus tetap di tempat yang sama.
+    var px = fitX + camX, py = fitY + camY;
+    px = cx - (cx - px) * k;
+    py = cy - (cy - py) * k;
+    camX = px - fitX; camY = py - fitY;
+    camScale = ns;
+    applyCam();
+  }
+  function panBy(dx, dy) {
+    if (!spineObj) return;
+    camX += dx; camY += dy;
+    applyCam();
   }
   window.zoomIn = function () {
     zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1.25);
@@ -156,7 +193,7 @@
       }
       lastPinch = dist;
     } else if (pointerCount === 1) {
-      viewTx += dx; viewTy += dy; applyView();
+      panBy(dx, dy);
     }
   });
   function endPointer(ev) {
@@ -186,6 +223,68 @@
     ev.preventDefault();
     zoomAt(ev.clientX, ev.clientY, ev.deltaY < 0 ? 1.15 : 1 / 1.15);
   }, { passive: false });
+
+  // ---- Seekbar ----
+  var seekBar = document.getElementById('seekbar');
+  var seekEl = document.getElementById('seek');
+  var seekTimeEl = document.getElementById('seek-time');
+  var scrubbing = false;
+  var scrubWasPlaying = false;
+
+  function fmtTime(s) {
+    s = Math.max(0, Math.floor(s || 0));
+    return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
+  }
+  function currentTrack() {
+    if (!spineObj || !spineObj.state) return null;
+    try {
+      var entry = spineObj.state.getCurrent(0);
+      if (!entry || !entry.animation) return null;
+      return { duration: entry.animation.duration, time: entry.trackTime };
+    } catch (e) {
+      return null;
+    }
+  }
+  function seekTo(t) {
+    if (!spineObj || !spineObj.state || !spineObj.skeleton) return;
+    try {
+      var entry = spineObj.state.getCurrent(0);
+      if (!entry || !entry.animation || entry.animation.duration <= 0) return;
+      t = Math.max(0, Math.min(entry.animation.duration, t));
+      entry.trackTime = t;
+      spineObj.state.apply(spineObj.skeleton);
+      spineObj.skeleton.updateWorldTransform();
+    } catch (e) {}
+  }
+  seekEl.addEventListener('input', function () {
+    var tr = currentTrack();
+    if (!tr || tr.duration <= 0) return;
+    if (!scrubbing) {
+      scrubbing = true;
+      scrubWasPlaying = !paused;
+      if (scrubWasPlaying && spineObj) spineObj.state.timeScale = 0;
+    }
+    seekTo(tr.duration * seekEl.value / 1000);
+    seekTimeEl.textContent = fmtTime(tr.duration * seekEl.value / 1000) + ' / ' + fmtTime(tr.duration);
+  });
+  seekEl.addEventListener('change', function () {
+    if (!scrubbing) return;
+    scrubbing = false;
+    if (scrubWasPlaying && !paused && spineObj) spineObj.state.timeScale = speed;
+  });
+  function tickSeek() {
+    requestAnimationFrame(tickSeek);
+    if (scrubbing) return;
+    var tr = currentTrack();
+    if (!tr || tr.duration <= 0) {
+      seekBar.classList.remove('show');
+      return;
+    }
+    seekBar.classList.add('show');
+    seekEl.value = Math.round(1000 * tr.time / tr.duration);
+    seekTimeEl.textContent = fmtTime(tr.time) + ' / ' + fmtTime(tr.duration);
+  }
+  requestAnimationFrame(tickSeek);
 
   function send(obj) {
     try {
@@ -217,6 +316,11 @@
     var b2 = spineObj.getBounds();
     spineObj.x += (app.screen.width / 2) - (b2.x + b2.width / 2);
     spineObj.y += (app.screen.height - 16) - (b2.y + b2.height);
+    // Simpan posisi fit sebagai dasar kamera (zoom/pan di atasnya).
+    fitScale = scale;
+    fitX = spineObj.x;
+    fitY = spineObj.y;
+    camScale = 1; camX = 0; camY = 0;
   }
 
   function playAnimation(name, shouldLoop) {
@@ -256,7 +360,7 @@
         // Aset BD2 memakai straight alpha (lihat komentar header).
         premultipliedAlpha: false
       });
-      document.getElementById('zoom-wrap').appendChild(app.view);
+      document.getElementById('viewport').appendChild(app.view);
 
       PIXI.Assets.add({ alias: 'skel', src: skelFile });
       PIXI.Assets.add({ alias: 'atlas', src: atlasFile });

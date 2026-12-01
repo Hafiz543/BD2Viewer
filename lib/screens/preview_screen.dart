@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -75,6 +76,9 @@ class _PreviewScreenState extends State<PreviewScreen> {
   bool _tapNextEnabled = false;
   String _background = 'dark';
   String? _loadError;
+  // Fullscreen: sembunyikan AppBar + panel kontrol, WebView mengisi
+  // seluruh layar (seekbar di dalam halaman preview tetap tampil).
+  bool _isFullscreen = false;
 
   @override
   void initState() {
@@ -100,7 +104,16 @@ class _PreviewScreenState extends State<PreviewScreen> {
   @override
   void dispose() {
     _server?.stop();
+    // Kembalikan bar sistem kalau keluar dari preview saat fullscreen.
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     super.dispose();
+  }
+
+  void _toggleFullscreen() {
+    setState(() => _isFullscreen = !_isFullscreen);
+    SystemChrome.setEnabledSystemUIMode(
+      _isFullscreen ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+    );
   }
 
   Future<void> _startServer(ModEntry mod) async {
@@ -245,34 +258,63 @@ class _PreviewScreenState extends State<PreviewScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Di fullscreen, tombol kembali keluar dari fullscreen dulu
+    // (bukan langsung menutup preview).
+    return PopScope(
+      canPop: !_isFullscreen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _isFullscreen) _toggleFullscreen();
+      },
+      child: _isFullscreen ? _buildFullscreen() : _buildNormal(),
+    );
+  }
+
+  /// Fullscreen: hanya WebView + tombol melayang (keluar fullscreen,
+  /// screenshot). Seekbar tetap ada di dalam halaman preview.
+  Widget _buildFullscreen() {
+    return Scaffold(
+      body: Stack(
+        children: [
+          _buildPreviewArea(),
+          Positioned(
+            top: 12,
+            right: 12,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _floatingButton(
+                  Icons.camera_alt,
+                  'Screenshot',
+                  () => _runJs('takeScreenshot()'),
+                ),
+                const SizedBox(width: 8),
+                _floatingButton(
+                  Icons.fullscreen_exit,
+                  'Keluar fullscreen',
+                  _toggleFullscreen,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNormal() {
     return Scaffold(
       appBar: AppBar(
         title: Text(_currentMod.name),
         actions: [
           IconButton(
-            icon: const Icon(Icons.zoom_out),
-            tooltip: 'Perkecil',
-            onPressed: () => _runJs('zoomOut()'),
-          ),
-          IconButton(
-            icon: const Icon(Icons.zoom_in),
-            tooltip: 'Perbesar',
-            onPressed: () => _runJs('zoomIn()'),
-          ),
-          IconButton(
-            icon: const Icon(Icons.restart_alt),
-            tooltip: 'Reset zoom',
-            onPressed: () => _runJs('resetView()'),
-          ),
-          IconButton(
-            icon: const Icon(Icons.fit_screen),
-            tooltip: 'Fit ke layar',
-            onPressed: () => _runJs('fitView()'),
-          ),
-          IconButton(
             icon: const Icon(Icons.camera_alt),
             tooltip: 'Screenshot',
             onPressed: () => _runJs('takeScreenshot()'),
+          ),
+          IconButton(
+            icon: const Icon(Icons.fullscreen),
+            tooltip: 'Fullscreen',
+            onPressed: _toggleFullscreen,
           ),
         ],
       ),
@@ -288,36 +330,93 @@ class _PreviewScreenState extends State<PreviewScreen> {
                 style: const TextStyle(color: Colors.white),
               ),
             ),
-          Expanded(
-            child: Stack(
-              children: [
-                if (_serverReady)
-                  WebViewWidget(controller: _controller)
-                else
-                  const Center(child: CircularProgressIndicator()),
-                // Fallback statis: kalau Spine gagal, PNG tetap tampil.
-                if (_loadError != null && _currentMod.pngPath != null)
-                  Center(
-                    child: Image.file(
-                      File(_currentMod.pngPath!),
-                      errorBuilder: (_, _, _) => const Icon(
-                        Icons.broken_image,
-                        size: 64,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
+          Expanded(child: _buildPreviewArea()),
           _buildControls(),
         ],
       ),
     );
   }
 
+  /// Area preview (WebView + tombol zoom melayang ala web viewer).
+  Widget _buildPreviewArea() {
+    return Stack(
+      children: [
+        if (_serverReady)
+          WebViewWidget(controller: _controller)
+        else
+          const Center(child: CircularProgressIndicator()),
+        // Fallback statis: kalau Spine gagal, PNG tetap tampil.
+        if (_loadError != null && _currentMod.pngPath != null)
+          Center(
+            child: Image.file(
+              File(_currentMod.pngPath!),
+              errorBuilder: (_, _, _) => const Icon(
+                Icons.broken_image,
+                size: 64,
+              ),
+            ),
+          ),
+        // Zoom melayang di kanan tengah (seperti - / + di web viewer);
+        // ditaruh di tengah supaya tidak menutupi seekbar di bawah.
+        Align(
+          alignment: Alignment.centerRight,
+          child: Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _floatingButton(
+                  Icons.add,
+                  'Perbesar',
+                  () => _runJs('zoomIn()'),
+                ),
+                const SizedBox(height: 8),
+                _floatingButton(
+                  Icons.remove,
+                  'Perkecil',
+                  () => _runJs('zoomOut()'),
+                ),
+                const SizedBox(height: 8),
+                _floatingButton(
+                  Icons.fit_screen,
+                  'Fit ke layar',
+                  () => _runJs('fitView()'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Tombol bulat gelap transparan di atas preview.
+  Widget _floatingButton(
+    IconData icon,
+    String tooltip,
+    VoidCallback onPressed,
+  ) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.black.withValues(alpha: 0.55),
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onPressed,
+          child: SizedBox(
+            width: 44,
+            height: 44,
+            child: Icon(icon, color: Colors.white, size: 22),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildControls() {
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
       decoration: BoxDecoration(
         color: Theme.of(context).colorScheme.surfaceContainerLow,
         border: Border(
