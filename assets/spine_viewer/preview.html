@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>BD2 Viewer — Preview Spine</title>
+<!--
+  Halaman preview Spine untuk BD2 Viewer. Ditulis dari nol untuk proyek ini.
+  Memakai PixiJS 7.4.3 + runtime Spine resmi (@esotericsoftware/spine-pixi-v7
+  4.2.120) dari CDN jsDelivr. File mod (.skel/.json, .atlas, .png) dilayani
+  oleh server HTTP lokal Flutter lewat URL relatif, jadi tidak ada file mod
+  yang di-upload ke mana pun.
+-->
+<script src="https://cdn.jsdelivr.net/npm/pixi.js@7.4.3/dist/pixi.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@esotericsoftware/spine-pixi-v7@4.2.120/dist/iife/spine-pixi-v7.js"></script>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #1a1a1a; }
+  body.bg-light { background: #f2f2f2; }
+  body.bg-grid {
+    background-color: #2a2a2a;
+    background-image:
+      linear-gradient(45deg, #3a3a3a 25%, transparent 25%),
+      linear-gradient(-45deg, #3a3a3a 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #3a3a3a 75%),
+      linear-gradient(-45deg, transparent 75%, #3a3a3a 75%);
+    background-size: 32px 32px;
+    background-position: 0 0, 0 16px, 16px -16px, -16px 0;
+  }
+  canvas { display: block; touch-action: none; }
+  #error {
+    display: none; position: absolute; left: 12px; right: 12px; top: 12px;
+    padding: 12px 14px; border-radius: 8px; color: #fff;
+    background: rgba(180, 30, 30, 0.92); font: 14px/1.5 sans-serif;
+    white-space: pre-wrap; word-break: break-word; z-index: 10;
+  }
+  #loading {
+    position: absolute; inset: 0; display: flex; align-items: center;
+    justify-content: center; color: #bbb; font: 16px sans-serif; z-index: 5;
+  }
+</style>
+</head>
+<body>
+<div id="loading">Memuat animasi…</div>
+<div id="error"></div>
+<script>
+(function () {
+  var params = new URLSearchParams(window.location.search);
+  var skelFile = params.get('skel') || '';
+  var base = skelFile.replace(/\.(skel|json)$/i, '');
+  var atlasFile = base + '.atlas';
+
+  var app = null;
+  var spineObj = null;
+  var animations = [];
+  var skins = [];
+  var currentAnimation = '';
+  var currentSkin = '';
+  var speed = 1;
+  var loop = true;
+  var paused = false;
+
+  function send(obj) {
+    try {
+      if (window.SpineBridge && window.SpineBridge.postMessage) {
+        window.SpineBridge.postMessage(JSON.stringify(obj));
+      }
+    } catch (e) { /* channel belum siap, abaikan */ }
+  }
+
+  function showError(message) {
+    var el = document.getElementById('error');
+    el.style.display = 'block';
+    el.textContent = message;
+    var loading = document.getElementById('loading');
+    if (loading) loading.style.display = 'none';
+    send({ type: 'error', message: message });
+  }
+
+  function fit() {
+    if (!app || !spineObj) return;
+    var bounds = spineObj.getBounds();
+    if (!bounds || bounds.width <= 0 || bounds.height <= 0) return;
+    var scale = Math.min(
+      (app.screen.width * 0.85) / bounds.width,
+      (app.screen.height * 0.85) / bounds.height
+    );
+    spineObj.scale.set(scale);
+    // getBounds berubah setelah scale; hitung ulang posisi dari bounds baru.
+    var b2 = spineObj.getBounds();
+    spineObj.x += (app.screen.width / 2) - (b2.x + b2.width / 2);
+    spineObj.y += (app.screen.height - 16) - (b2.y + b2.height);
+  }
+
+  function playAnimation(name, shouldLoop) {
+    if (!spineObj || !name) return;
+    var useLoop = (typeof shouldLoop === 'boolean') ? shouldLoop : loop;
+    try {
+      spineObj.state.setAnimation(0, name, useLoop);
+      spineObj.state.timeScale = paused ? 0 : speed;
+      currentAnimation = name;
+    } catch (e) {
+      showError('Animasi "' + name + '" gagal diputar: ' + e.message);
+    }
+  }
+
+  function onCharacterTap() {
+    if (!spineObj || animations.length === 0) return;
+    // 1) Cari animasi sentuh ("touch"/"tap"/"click") kalau ada.
+    var touch = null;
+    for (var i = 0; i < animations.length; i++) {
+      var low = animations[i].toLowerCase();
+      if (low.indexOf('touch') !== -1 || low.indexOf('tap') !== -1 ||
+          low.indexOf('click') !== -1 || low.indexOf('poke') !== -1) {
+        touch = animations[i];
+        break;
+      }
+    }
+    var next = touch;
+    if (!next) {
+      // 2) Putar ulang animasi yang sedang dipilih.
+      next = currentAnimation || animations[0];
+    }
+    if (touch) {
+      // Animasi sentuh biasanya one-shot: mainkan sekali, lalu kembali
+      // ke animasi sebelumnya.
+      var previous = currentAnimation;
+      playAnimation(touch, false);
+      send({ type: 'tap', animation: touch });
+      if (previous && previous !== touch) {
+        spineObj.state.addAnimation(0, previous, loop, 0);
+      }
+      return;
+    }
+    playAnimation(next, loop);
+    send({ type: 'tap', animation: next });
+  }
+
+  async function load() {
+    if (!skelFile) {
+      showError('Tidak ada file skeleton yang dipilih.');
+      return;
+    }
+    if (typeof PIXI === 'undefined') {
+      showError('PixiJS gagal dimuat dari CDN. Periksa koneksi internet, lalu buka lagi preview ini.');
+      return;
+    }
+    if (typeof spine === 'undefined') {
+      showError('Runtime Spine gagal dimuat dari CDN. Periksa koneksi internet, lalu buka lagi preview ini.');
+      return;
+    }
+    try {
+      app = new PIXI.Application({
+        width: window.innerWidth,
+        height: window.innerHeight,
+        backgroundAlpha: 0,
+        resolution: window.devicePixelRatio || 1,
+        autoDensity: true,
+        resizeTo: window,
+        preserveDrawingBuffer: true
+      });
+      document.body.appendChild(app.view);
+
+      PIXI.Assets.add({ alias: 'skel', src: skelFile });
+      PIXI.Assets.add({ alias: 'atlas', src: atlasFile });
+      var loaded = await PIXI.Assets.load(['skel', 'atlas']);
+
+      var skeletonData = null;
+      var skelRes = loaded.skel;
+      if (skelRes && skelRes.spineData) skeletonData = skelRes.spineData;
+      else if (skelRes && skelRes.skeletonData) skeletonData = skelRes.skeletonData;
+      else skeletonData = skelRes;
+
+      if (spine.Spine && typeof spine.Spine.from === 'function') {
+        try {
+          spineObj = spine.Spine.from({ skeleton: 'skel', atlas: 'atlas' });
+        } catch (e) {
+          spineObj = new spine.Spine(skeletonData);
+        }
+      } else {
+        spineObj = new spine.Spine(skeletonData);
+      }
+
+      var data = spineObj.skeleton.data;
+      animations = (data.animations || []).map(function (a) { return a.name; });
+      skins = (data.skins || []).map(function (s) { return s.name; });
+      if (skins.length > 0) {
+        currentSkin = skins[0];
+        try { spineObj.skeleton.setSkinByName(currentSkin); } catch (e) {}
+      }
+
+      spineObj.state.data.defaultMix = 0.2;
+      spineObj.interactive = true;
+      spineObj.on('pointerdown', onCharacterTap);
+      // Ketuk di luar karakter (tapi masih di layar) juga memicu animasi,
+      // seperti mengetuk karakter di dalam game.
+      app.view.addEventListener('pointerdown', function (ev) {
+        if (ev.target === app.view) onCharacterTap();
+      });
+
+      app.stage.addChild(spineObj);
+      fit();
+      window.addEventListener('resize', fit);
+
+      var loading = document.getElementById('loading');
+      if (loading) loading.style.display = 'none';
+
+      var first = animations[0] || '';
+      if (first) playAnimation(first, true);
+      send({ type: 'ready', animations: animations, skins: skins, current: first });
+    } catch (e) {
+      var msg = 'Gagal memuat animasi Spine: ' + (e && e.message ? e.message : e) +
+        '\n\nKemungkinan penyebab:\n' +
+        '• Versi Spine file ini bukan 4.2 (runtime ini hanya mendukung Spine 4.2).\n' +
+        '• File .atlas atau .png se-nama tidak ada / namanya tidak sama persis.\n' +
+        '• File .skel/.json rusak.\n' +
+        'Coba lihat PNG-nya di bawah sebagai gambar statis.';
+      showError(msg);
+    }
+  }
+
+  // Perintah dari Flutter.
+  window.playAnimation = function (name, shouldLoop) { playAnimation(name, shouldLoop); };
+  window.setSkin = function (name) {
+    if (!spineObj) return;
+    try {
+      spineObj.skeleton.setSkinByName(name);
+      spineObj.skeleton.setSlotsToSetupPose();
+      currentSkin = name;
+      if (currentAnimation) playAnimation(currentAnimation, loop);
+    } catch (e) { showError('Skin "' + name + '" gagal dipakai: ' + e.message); }
+  };
+  window.setSpeed = function (v) {
+    speed = v;
+    if (spineObj) spineObj.state.timeScale = paused ? 0 : speed;
+  };
+  window.setPaused = function (b) {
+    paused = !!b;
+    if (spineObj) spineObj.state.timeScale = paused ? 0 : speed;
+  };
+  window.setLoop = function (b) {
+    loop = !!b;
+    if (spineObj && currentAnimation) playAnimation(currentAnimation, loop);
+  };
+  window.setBackground = function (mode) {
+    document.body.classList.remove('bg-light', 'bg-grid');
+    if (mode === 'light') document.body.classList.add('bg-light');
+    if (mode === 'grid') document.body.classList.add('bg-grid');
+  };
+  window.fitView = function () { fit(); };
+  window.takeScreenshot = function () {
+    if (!app) return;
+    try {
+      var dataUrl = app.view.toDataURL('image/png');
+      send({ type: 'screenshot', data: dataUrl });
+    } catch (e) {
+      send({ type: 'error', message: 'Screenshot gagal: ' + e.message });
+    }
+  };
+
+  load();
+})();
+</script>
+</body>
+</html>

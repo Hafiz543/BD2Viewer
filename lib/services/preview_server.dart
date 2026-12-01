@@ -1,0 +1,121 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:path/path.dart' as p;
+
+/// Server HTTP lokal (127.0.0.1, port ephemeral) yang menyajikan file mod
+/// + halaman preview Spine ke WebView.
+///
+/// Kenapa perlu server: WebView tidak bisa load file lokal `.skel`/`.atlas`
+/// lewat `file://` secara andal (CORS + akses file). Dengan server lokal,
+/// halaman preview bisa fetch `.skel`, `.atlas`, dan `.png` lewat URL
+/// relatif biasa, persis seperti website.
+///
+/// Server ini read-only: hanya melayani GET untuk file di dalam [rootDir]
+/// (folder mod) dan halaman preview dari asset. Tidak pernah menulis file.
+class PreviewServer {
+  PreviewServer(this.rootDir);
+
+  final Directory rootDir;
+  HttpServer? _server;
+
+  int get port => _server?.port ?? 0;
+
+  bool get isRunning => _server != null;
+
+  /// URL halaman preview untuk satu mod.
+  ///
+  /// [skeletonFileName] adalah nama file skeleton saja (mis.
+  /// `char000104.skel`) — file atlas/png se-nama akan di-load otomatis
+  /// oleh Pixi Spine dari folder yang sama.
+  Uri previewUri(String skeletonFileName) {
+    return Uri.parse(
+        'http://127.0.0.1:$port/preview.html?skel=${Uri.encodeComponent(skeletonFileName)}');
+  }
+
+  Future<void> start() async {
+    if (_server != null) return;
+    _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    _server!.listen(_handleRequest);
+  }
+
+  Future<void> stop() async {
+    await _server?.close(force: true);
+    _server = null;
+  }
+
+  Future<void> _handleRequest(HttpRequest request) async {
+    try {
+      if (request.method != 'GET') {
+        await _respond(request, HttpStatus.methodNotAllowed,
+            'Method tidak didukung');
+        return;
+      }
+      final path = request.uri.path;
+      if (path == '/preview.html') {
+        final html = await rootBundle.loadString(
+            'assets/spine_viewer/preview.html');
+        await _respond(request, HttpStatus.ok, html,
+            contentType: ContentType.html);
+        return;
+      }
+
+      // Hanya layani file di dalam folder mod (cegah path traversal).
+      final decoded = Uri.decodeComponent(path);
+      final relative = decoded.startsWith('/')
+          ? decoded.substring(1)
+          : decoded;
+      if (relative.contains('..')) {
+        await _respond(request, HttpStatus.forbidden, 'Akses ditolak');
+        return;
+      }
+      final file = File(p.join(rootDir.path, relative));
+      final canonicalRoot = p.normalize(rootDir.absolute.path);
+      final canonicalFile = p.normalize(file.absolute.path);
+      if (!canonicalFile.startsWith(canonicalRoot)) {
+        await _respond(request, HttpStatus.forbidden, 'Akses ditolak');
+        return;
+      }
+      if (!await file.exists()) {
+        await _respond(request, HttpStatus.notFound, 'File tidak ditemukan');
+        return;
+      }
+      final bytes = await file.readAsBytes();
+      await _respond(request, HttpStatus.ok, bytes,
+          contentType: _contentTypeFor(file.path));
+    } catch (e) {
+      await _respond(
+          request, HttpStatus.internalServerError, 'Error server: $e');
+    }
+  }
+
+  static ContentType _contentTypeFor(String filePath) {
+    final lower = filePath.toLowerCase();
+    if (lower.endsWith('.png')) return ContentType('image', 'png');
+    if (lower.endsWith('.json')) return ContentType.json;
+    if (lower.endsWith('.atlas')) return ContentType.text;
+    if (lower.endsWith('.html')) return ContentType.html;
+    if (lower.endsWith('.skel')) {
+      return ContentType('application', 'octet-stream');
+    }
+    return ContentType.binary;
+  }
+
+  Future<void> _respond(
+    HttpRequest request,
+    int status,
+    Object body, {
+    ContentType? contentType,
+  }) async {
+    final response = request.response;
+    response.statusCode = status;
+    if (contentType != null) response.headers.contentType = contentType;
+    response.headers.set('Access-Control-Allow-Origin', '*');
+    if (body is List<int>) {
+      response.add(body);
+    } else {
+      response.write(body);
+    }
+    await response.close();
+  }
+}

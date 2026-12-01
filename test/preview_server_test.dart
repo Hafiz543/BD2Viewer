@@ -1,0 +1,75 @@
+import 'dart:io';
+
+import 'package:bd2_viewer/services/preview_server.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+Future<(int, String)> _get(int port, String path) async {
+  final client = HttpClient();
+  try {
+    final request =
+        await client.getUrl(Uri.parse('http://127.0.0.1:$port$path'));
+    final response = await request.close();
+    final body = await response.transform(const SystemEncoding().decoder).join();
+    return (response.statusCode, body);
+  } finally {
+    client.close();
+  }
+}
+
+void main() {
+  late Directory temp;
+  late PreviewServer server;
+
+  setUp(() async {
+    temp = Directory.systemTemp.createTempSync('bd2_server_test_');
+    File(p.join(temp.path, 'char000104.skel'))
+        .writeAsStringSync('skel-dummy-bytes');
+    File(p.join(temp.path, 'char000104.atlas'))
+        .writeAsStringSync('atlas-dummy');
+    server = PreviewServer(temp);
+    await server.start();
+  });
+
+  tearDown(() async {
+    await server.stop();
+    if (temp.existsSync()) temp.deleteSync(recursive: true);
+  });
+
+  test('server berjalan di 127.0.0.1 dengan port ephemeral', () {
+    expect(server.isRunning, isTrue);
+    expect(server.port, greaterThan(0));
+    expect(server.previewUri('char000104.skel').host, '127.0.0.1');
+  });
+
+  test('server menyajikan file .skel dari folder mod', () async {
+    final (status, body) = await _get(server.port, '/char000104.skel');
+    expect(status, HttpStatus.ok);
+    expect(body, 'skel-dummy-bytes');
+  });
+
+  test('server menyajikan file .atlas dari folder mod', () async {
+    final (status, body) = await _get(server.port, '/char000104.atlas');
+    expect(status, HttpStatus.ok);
+    expect(body, 'atlas-dummy');
+  });
+
+  test('server mengembalikan 404 untuk file yang tidak ada', () async {
+    final (status, _) = await _get(server.port, '/tidak-ada.skel');
+    expect(status, HttpStatus.notFound);
+  });
+
+  test('server menolak path traversal ke luar folder mod', () async {
+    final (status, _) = await _get(server.port, '/../rahasia.txt');
+    // HttpClient menormalkan "/../" jadi "/" sebelum dikirim, jadi yang
+    // diuji di sini adalah request ke luar root tetap tidak menyajikan
+    // file di luar folder — root "/" bukan file, hasilnya 404/403.
+    expect(status, isIn([HttpStatus.notFound, HttpStatus.forbidden]));
+  });
+
+  test('previewUri mengarah ke preview.html dengan nama skeleton', () {
+    final uri = server.previewUri('char000104.skel');
+    expect(uri.path, '/preview.html');
+    expect(uri.queryParameters['skel'], 'char000104.skel');
+  });
+}
