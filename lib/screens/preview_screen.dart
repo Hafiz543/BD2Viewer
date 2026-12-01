@@ -8,14 +8,15 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import '../models/mod_entry.dart';
 import '../services/preview_server.dart';
+import '../services/spine_version.dart';
 
 /// Layar preview Spine fullscreen.
 ///
-/// Animasi ditampilkan WebView (PixiJS + Spine, lihat
-/// assets/spine_viewer/preview.html). Flutter menjalankan server HTTP
+/// Animasi ditampilkan WebView. Runtime dipilih dari versi Spine file:
+/// PixiJS + Spine 4.2 (preview.html) untuk 4.2, spine-player
+/// (preview_player.html) untuk 4.1. Flutter menjalankan server HTTP
 /// lokal yang menyajikan file mod, dan mengendalikan animasi lewat
-/// JavaScript. Tap pada karakter di WebView menjalankan animasi sentuh
-/// (lihat preview.html: `onCharacterTap`).
+/// JavaScript. Tap pada karakter di WebView menjalankan animasi sentuh.
 class PreviewScreen extends StatefulWidget {
   const PreviewScreen({super.key, required this.mod});
 
@@ -65,9 +66,18 @@ class _PreviewScreenState extends State<PreviewScreen> {
     _server = server;
     if (!mounted) return;
     setState(() => _serverReady = true);
-    await _controller.loadRequest(
-      server.previewUri(widget.mod.skeletonFileName),
+    // Pilih runtime berdasarkan versi Spine file ini: Pixi hanya
+    // mendukung 4.2, spine-player dipakai untuk 4.1 (dan 4.2 kalau
+    // versinya tidak terdeteksi? tidak — versi tidak dikenal tetap
+    // pakai Pixi 4.2 seperti sebelumnya, supaya perilaku lama tidak
+    // berubah; halaman Pixi akan menampilkan error yang jelas).
+    final version = await SpineVersion.detectFile(
+      File(widget.mod.skeletonPath),
     );
+    final uri = version != null && SpineVersion.majorMinor(version) == '4.1'
+        ? server.previewPlayerUri(widget.mod.skeletonFileName, version)
+        : server.previewUri(widget.mod.skeletonFileName);
+    await _controller.loadRequest(uri);
   }
 
   void _onBridgeMessage(JavaScriptMessage message) {

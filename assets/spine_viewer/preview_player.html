@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>BD2 Viewer — Preview Spine (spine-player)</title>
+<!--
+  Halaman preview Spine untuk BD2 Viewer. Ditulis dari nol untuk proyek ini.
+  Dipakai untuk skeleton Spine 4.1 (dan 4.2 sebagai alternatif): runtime
+  Pixi spine-pixi-v7 yang dipakai preview.html hanya tersedia untuk 4.2,
+  sementara sebagian besar aset BD2 online adalah Spine 4.1 (mis. Lathel
+  char000101.skel = 4.1.11, dicek langsung dari file aslinya).
+  Runtime yang dipakai di sini adalah spine-player resmi
+  (@esotericsoftware/spine-player, 4.1.55 untuk 4.1 dan 4.2.120 untuk 4.2)
+  dari CDN jsDelivr — runtime yang sama dipakai web viewer Jelosus2.
+  File mod (.skel/.json, .atlas, .png) dilayani oleh server HTTP lokal
+  Flutter lewat URL relatif, jadi tidak ada file mod yang di-upload.
+  Protokolnya sama dengan preview.html: kirim JSON lewat
+  window.SpineBridge.postMessage({type: 'ready'|'error'|'tap'|
+  'screenshot', ...}) dan terima perintah lewat fungsi window
+  (playAnimation/setSkin/setSpeed/setPaused/setLoop/setBackground/
+  fitView/takeScreenshot).
+-->
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #1a1a1a; }
+  body.bg-light { background: #f2f2f2; }
+  body.bg-grid {
+    background-color: #2a2a2a;
+    background-image:
+      linear-gradient(45deg, #3a3a3a 25%, transparent 25%),
+      linear-gradient(-45deg, #3a3a3a 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #3a3a3a 75%),
+      linear-gradient(-45deg, transparent 75%, #3a3a3a 75%);
+    background-size: 32px 32px;
+    background-position: 0 0, 0 16px, 16px -16px, -16px 0;
+  }
+  #player-container { position: absolute; inset: 0; touch-action: none; }
+  #player-container canvas { display: block; width: 100% !important; height: 100% !important; }
+  #error {
+    display: none; position: absolute; left: 12px; right: 12px; top: 12px;
+    padding: 12px 14px; border-radius: 8px; color: #fff;
+    background: rgba(180, 30, 30, 0.92); font: 14px/1.5 sans-serif;
+    white-space: pre-wrap; word-break: break-word; z-index: 10;
+  }
+  #loading {
+    position: absolute; inset: 0; display: flex; align-items: center;
+    justify-content: center; color: #bbb; font: 16px sans-serif; z-index: 5;
+  }
+</style>
+</head>
+<body>
+<div id="loading">Memuat animasi…</div>
+<div id="error"></div>
+<div id="player-container"></div>
+<script>
+(function () {
+  var params = new URLSearchParams(window.location.search);
+  var skelFile = params.get('skel') || '';
+  var version = params.get('ver') || '4.1';
+  var base = skelFile.replace(/\.(skel|json)$/i, '');
+  var atlasFile = base + '.atlas';
+  var isJson = /\.json$/i.test(skelFile);
+
+  var player = null;
+  var animations = [];
+  var skins = [];
+  var currentAnimation = '';
+  var currentSkin = '';
+  var speed = 1;
+  var loop = true;
+  var paused = false;
+
+  function send(obj) {
+    try {
+      if (window.SpineBridge && window.SpineBridge.postMessage) {
+        window.SpineBridge.postMessage(JSON.stringify(obj));
+      }
+    } catch (e) { /* channel belum siap, abaikan */ }
+  }
+
+  function showError(message) {
+    var el = document.getElementById('error');
+    el.style.display = 'block';
+    el.textContent = message;
+    var loading = document.getElementById('loading');
+    if (loading) loading.style.display = 'none';
+    send({ type: 'error', message: message });
+  }
+
+  function setAnim(name, shouldLoop) {
+    if (!player || !name) return;
+    var useLoop = (typeof shouldLoop === 'boolean') ? shouldLoop : loop;
+    try {
+      if (typeof player.setAnimation === 'function') {
+        player.setAnimation(name, useLoop);
+      } else if (player.animationState) {
+        player.animationState.setAnimation(0, name, useLoop);
+      }
+      if (player.animationState) player.animationState.timeScale = paused ? 0 : speed;
+      if (typeof player.timeScale !== 'undefined') player.timeScale = paused ? 0 : speed;
+      currentAnimation = name;
+    } catch (e) {
+      showError('Animasi "' + name + '" gagal diputar: ' + e.message);
+    }
+  }
+
+  function setSkin(name) {
+    if (!player) return;
+    try {
+      if (typeof player.setSkin === 'function') {
+        player.setSkin(name);
+      } else if (player.skeleton) {
+        player.skeleton.setSkinByName(name);
+        player.skeleton.setSlotsToSetupPose();
+      }
+      currentSkin = name;
+      if (currentAnimation) setAnim(currentAnimation, loop);
+    } catch (e) {
+      showError('Skin "' + name + '" gagal dipakai: ' + e.message);
+    }
+  }
+
+  function onCharacterTap() {
+    if (!player || animations.length === 0) return;
+    var touch = null;
+    for (var i = 0; i < animations.length; i++) {
+      var low = animations[i].toLowerCase();
+      if (low.indexOf('touch') !== -1 || low.indexOf('tap') !== -1 ||
+          low.indexOf('click') !== -1 || low.indexOf('poke') !== -1) {
+        touch = animations[i];
+        break;
+      }
+    }
+    if (touch) {
+      var previous = currentAnimation;
+      setAnim(touch, false);
+      send({ type: 'tap', animation: touch });
+      if (previous && previous !== touch) {
+        try {
+          if (typeof player.addAnimation === 'function') {
+            player.addAnimation(previous, loop, 0);
+          } else if (player.animationState) {
+            player.animationState.addAnimation(0, previous, loop, 0);
+          }
+        } catch (e) { /* kembali ke animasi sebelumnya opsional */ }
+      }
+      return;
+    }
+    var next = currentAnimation || animations[0];
+    setAnim(next, loop);
+    send({ type: 'tap', animation: next });
+  }
+
+  function loadScript(src, onload, onerror) {
+    var s = document.createElement('script');
+    s.src = src;
+    s.onload = onload;
+    s.onerror = onerror;
+    document.head.appendChild(s);
+  }
+
+  function initPlayer() {
+    if (typeof spine === 'undefined' || !spine.SpinePlayer) {
+      showError('Runtime spine-player gagal dimuat dari CDN. Periksa koneksi internet, lalu buka lagi preview ini.');
+      return;
+    }
+    if (!skelFile) {
+      showError('Tidak ada file skeleton yang dipilih.');
+      return;
+    }
+    var config = {
+      atlasUrl: atlasFile,
+      showControls: false,
+      alpha: true,
+      backgroundColor: '#00000000',
+      success: function (p) {
+        try {
+          var data = p.skeleton.data;
+          animations = (data.animations || []).map(function (a) { return a.name; });
+          skins = (data.skins || []).map(function (s) { return s.name; });
+          if (skins.length > 0) {
+            currentSkin = skins[0];
+            setSkin(currentSkin);
+          }
+          var loading = document.getElementById('loading');
+          if (loading) loading.style.display = 'none';
+          var first = animations[0] || '';
+          if (first) setAnim(first, true);
+          send({ type: 'ready', animations: animations, skins: skins, current: first });
+        } catch (e) {
+          showError('Gagal membaca data skeleton: ' + e.message);
+        }
+      },
+      error: function (p, message) {
+        showError(
+          'Gagal memuat animasi Spine: ' + message +
+          '\n\nKemungkinan penyebab:\n' +
+          '• Versi Spine file ini bukan ' + version + '.\n' +
+          '• File .atlas atau .png se-nama tidak ada / namanya tidak sama persis.\n' +
+          '• File .skel/.json rusak.\n' +
+          'Coba lihat PNG-nya di bawah sebagai gambar statis.'
+        );
+      }
+    };
+    if (isJson) config.jsonUrl = skelFile;
+    else config.skelUrl = skelFile;
+
+    try {
+      player = new spine.SpinePlayer(
+        document.getElementById('player-container'),
+        config
+      );
+    } catch (e) {
+      showError('Gagal membuat SpinePlayer: ' + e.message);
+      return;
+    }
+
+    document.getElementById('player-container')
+      .addEventListener('pointerdown', onCharacterTap);
+  }
+
+  // Perintah dari Flutter (sama seperti preview.html).
+  window.playAnimation = function (name, shouldLoop) { setAnim(name, shouldLoop); };
+  window.setSkin = function (name) { setSkin(name); };
+  window.setSpeed = function (v) {
+    speed = v;
+    if (player) {
+      if (player.animationState) player.animationState.timeScale = paused ? 0 : speed;
+      if (typeof player.timeScale !== 'undefined') player.timeScale = paused ? 0 : speed;
+    }
+  };
+  window.setPaused = function (b) {
+    paused = !!b;
+    if (!player) return;
+    try {
+      if (paused && typeof player.pause === 'function') player.pause();
+      else if (!paused && typeof player.play === 'function') player.play();
+    } catch (e) {}
+    if (player.animationState) player.animationState.timeScale = paused ? 0 : speed;
+  };
+  window.setLoop = function (b) {
+    loop = !!b;
+    if (player && currentAnimation) setAnim(currentAnimation, loop);
+  };
+  window.setBackground = function (mode) {
+    document.body.classList.remove('bg-light', 'bg-grid');
+    if (mode === 'light') document.body.classList.add('bg-light');
+    if (mode === 'grid') document.body.classList.add('bg-grid');
+  };
+  window.fitView = function () {
+    if (player && typeof player.resize === 'function') {
+      try { player.resize(); } catch (e) {}
+    }
+  };
+  window.takeScreenshot = function () {
+    try {
+      var canvas = document.querySelector('#player-container canvas');
+      if (!canvas) {
+        send({ type: 'error', message: 'Screenshot gagal: canvas tidak ditemukan.' });
+        return;
+      }
+      var dataUrl = canvas.toDataURL('image/png');
+      send({ type: 'screenshot', data: dataUrl });
+    } catch (e) {
+      send({ type: 'error', message: 'Screenshot gagal: ' + e.message });
+    }
+  };
+
+  // Muat runtime spine-player sesuai versi Spine file ini.
+  var cdnVersion = (version === '4.2') ? '4.2.120' : '4.1.55';
+  loadScript(
+    'https://cdn.jsdelivr.net/npm/@esotericsoftware/spine-player@' + cdnVersion + '/dist/iife/spine-player.min.js',
+    initPlayer,
+    function () {
+      showError('Runtime spine-player ' + cdnVersion + ' gagal dimuat dari CDN. Periksa koneksi internet, lalu buka lagi preview ini.');
+    }
+  );
+})();
+</script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import 'screens/mod_list_screen.dart';
+import 'screens/home_screen.dart';
 
 void main() {
   runApp(const Bd2ViewerApp());
@@ -28,7 +28,7 @@ class Bd2ViewerApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
-      home: const ModListScreen(),
+      home: const HomeScreen(),
     );
   }
 }

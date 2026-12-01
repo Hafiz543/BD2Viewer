@@ -14,16 +14,21 @@ import 'package:path/path.dart' as p;
 /// Server ini read-only: hanya melayani GET untuk file di dalam [rootDir]
 /// (folder mod) dan halaman preview dari asset. Tidak pernah menulis file.
 class PreviewServer {
-  PreviewServer(this.rootDir);
+  PreviewServer(this.rootDir, {this.assetLoader});
 
   final Directory rootDir;
+
+  /// Loader halaman HTML preview. Default-nya rootBundle; bisa
+  /// di-inject di tes (di lingkungan `flutter test`, asset bundle
+  /// tidak tersedia sehingga rootBundle.loadString gagal).
+  final Future<String> Function(String asset)? assetLoader;
   HttpServer? _server;
 
   int get port => _server?.port ?? 0;
 
   bool get isRunning => _server != null;
 
-  /// URL halaman preview untuk satu mod.
+  /// URL halaman preview untuk satu mod (runtime Pixi, Spine 4.2).
   ///
   /// [skeletonFileName] adalah nama file skeleton saja (mis.
   /// `char000104.skel`) — file atlas/png se-nama akan di-load otomatis
@@ -31,6 +36,15 @@ class PreviewServer {
   Uri previewUri(String skeletonFileName) {
     return Uri.parse(
         'http://127.0.0.1:$port/preview.html?skel=${Uri.encodeComponent(skeletonFileName)}');
+  }
+
+  /// URL halaman preview spine-player (Spine 4.1, atau 4.2 sebagai
+  /// alternatif). [version] adalah string versi lengkap, mis. `4.1.11`;
+  /// yang dipakai untuk memilih runtime hanyalah major.minor-nya.
+  Uri previewPlayerUri(String skeletonFileName, String version) {
+    final mm = version.split('.').take(2).join('.');
+    return Uri.parse(
+        'http://127.0.0.1:$port/preview_player.html?skel=${Uri.encodeComponent(skeletonFileName)}&ver=${Uri.encodeComponent(mm)}');
   }
 
   Future<void> start() async {
@@ -52,9 +66,12 @@ class PreviewServer {
         return;
       }
       final path = request.uri.path;
-      if (path == '/preview.html') {
-        final html = await rootBundle.loadString(
-            'assets/spine_viewer/preview.html');
+      if (path == '/preview.html' || path == '/preview_player.html') {
+        final assetName = path == '/preview_player.html'
+            ? 'assets/spine_viewer/preview_player.html'
+            : 'assets/spine_viewer/preview.html';
+        final loader = assetLoader ?? rootBundle.loadString;
+        final html = await loader(assetName);
         await _respond(request, HttpStatus.ok, html,
             contentType: ContentType.html);
         return;

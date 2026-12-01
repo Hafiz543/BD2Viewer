@@ -15,6 +15,8 @@ dependencies:
   shared_preferences: ^2.5.3
   path_provider: ^2.1.5
   path: ^1.9.1
+  # HTTP untuk katalog + aset online (Jelosus2/BD2-L2D-Viewer).
+  http: ^1.2.2
 
 dev_dependencies:
   flutter_test:
@@ -26,3 +28,4 @@ flutter:
 
   assets:
     - assets/spine_viewer/preview.html
+    - assets/spine_viewer/preview_player.html

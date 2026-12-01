@@ -72,4 +72,33 @@ void main() {
     expect(uri.path, '/preview.html');
     expect(uri.queryParameters['skel'], 'char000104.skel');
   });
+
+  test('previewPlayerUri mengarah ke preview_player.html dengan versi 4.1',
+      () {
+    final uri = server.previewPlayerUri('char000101.skel', '4.1.11');
+    expect(uri.path, '/preview_player.html');
+    expect(uri.queryParameters['skel'], 'char000101.skel');
+    expect(uri.queryParameters['ver'], '4.1');
+  });
+
+  test('server menyajikan preview_player.html (asset loader di-inject)',
+      () async {
+    String? requestedAsset;
+    final testServer = PreviewServer(
+      temp,
+      assetLoader: (asset) async {
+        requestedAsset = asset;
+        return '<html>player</html>';
+      },
+    );
+    await testServer.start();
+    try {
+      final (status, body) = await _get(testServer.port, '/preview_player.html');
+      expect(status, HttpStatus.ok);
+      expect(body, '<html>player</html>');
+      expect(requestedAsset, 'assets/spine_viewer/preview_player.html');
+    } finally {
+      await testServer.stop();
+    }
+  });
 }
