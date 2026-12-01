@@ -2,7 +2,7 @@ name: bd2_viewer
 description: "Viewer mod BrownDust 2 (Spine) — lihat animasi mod tanpa install."
 publish_to: 'none'
 
-version: 0.3.1+1
+version: 0.3.2+1
 
 environment:
   sdk: ^3.13.7
@@ -19,7 +19,7 @@ dependencies:
   http: ^1.2.2
   # Izin baca storage (Android 11+: "Akses Semua File") sebelum scan
   # folder mod lokal.
-  permission_handler: ^13.0.2
+  permission_handler: ^12.0.1
 
 dev_dependencies:
   flutter_test:
