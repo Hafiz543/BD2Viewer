@@ -20,10 +20,13 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Flutter (stable)
+      - name: Setup Flutter 3.47.9
+        # Dipin ke versi yang sudah terverifikasi lokal (analyze bersih,
+        # test 33/33). Channel stable di runner bisa lebih baru dan
+        # analyze-nya gagal karena lint/deprecation yang berbeda.
         uses: subosito/flutter-action@v2
         with:
-          channel: stable
+          flutter-version: '3.47.9'
 
       - name: Install dependencies
         run: flutter pub get
