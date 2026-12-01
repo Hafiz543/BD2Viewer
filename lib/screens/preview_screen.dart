@@ -203,7 +203,11 @@ class _PreviewScreenState extends State<PreviewScreen> {
           _currentAnimation = data['current'] as String?;
           if (_skins.isNotEmpty) _currentSkin = _skins.first;
           _loadError = null;
+          _paused = false;
         });
+        // Pastikan animasi langsung gerak saat preview dibuka
+        // (jangan nunggu tombol play ditekan dulu).
+        _runJs('setPaused(false)');
         break;
       case 'error':
         setState(() => _loadError = data['message'] as String?);

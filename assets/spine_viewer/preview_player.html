@@ -119,7 +119,7 @@
   // viewport saat ini. Player menambahkan padding 10% di tiap sisi
   // (PAD = 1.2) di atas kotak yang kita set.
   var PAD = 1.2;
-  var ZOOM_MIN = 0.5, ZOOM_MAX = 12;
+  var ZOOM_MIN = 0.5, ZOOM_MAX = 50;
   var baseBounds = null;
   var zoom = 1, centerX = 0, centerY = 0;
 
@@ -171,8 +171,8 @@
         centerY === baseBounds.y + baseBounds.height / 2) {
       delete vp.x; delete vp.y; delete vp.width; delete vp.height;
     } else {
-      var w = Math.max(10, baseBounds.width / zoom);
-      var h = Math.max(10, baseBounds.height / zoom);
+      var w = Math.max(2, baseBounds.width / zoom);
+      var h = Math.max(2, baseBounds.height / zoom);
       vp.x = centerX - w / 2; vp.y = centerY - h / 2;
       vp.width = w; vp.height = h;
     }
